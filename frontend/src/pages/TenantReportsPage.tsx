@@ -16,6 +16,8 @@ type TenantReportsPageProps = {
   profile: UserProfile;
   onBackToDashboard: () => void;
   initialListingId?: number;
+  initialTarget?: ReportTarget;
+  initialLeadId?: number;
 };
 
 const reasons: { value: ReportReason; label: string }[] = [
@@ -23,6 +25,13 @@ const reasons: { value: ReportReason; label: string }[] = [
   { value: "fake_listing", label: "Fake listing" },
   { value: "inaccurate_info", label: "Inaccurate information" },
   { value: "abusive", label: "Abusive behavior" },
+  { value: "misleading_price", label: "Misleading rental price" },
+  { value: "incorrect_availability", label: "Incorrect availability" },
+  { value: "unauthorized_property", label: "Unauthorized property advertising" },
+  { value: "harassment", label: "Harassment or inappropriate communication" },
+  { value: "fake_account", label: "Fake account" },
+  { value: "suspicious_payment_request", label: "Suspicious payment request" },
+  { value: "policy_violation", label: "Other policy violation" },
   { value: "other", label: "Other" },
 ];
 
@@ -55,6 +64,9 @@ function formatDate(value: string): string {
 }
 
 function getReportTargetLabel(report: ReportResponse): string {
+  if (report.lead_id !== null) {
+    return `Lead #${report.lead_id}`;
+  }
   if (report.target_user_id !== null) {
     const accountLabel = `Account #${report.target_user_id}`;
     return report.listing_id === null
@@ -71,14 +83,21 @@ export default function TenantReportsPage({
   profile,
   onBackToDashboard,
   initialListingId,
+  initialTarget = "listing",
+  initialLeadId,
 }: TenantReportsPageProps) {
   const [reports, setReports] = useState<ReportResponse[]>([]);
-  const [target, setTarget] = useState<ReportTarget>("listing");
+  const [target, setTarget] = useState<ReportTarget>(initialTarget);
   const [listingId, setListingId] = useState(
     initialListingId === undefined ? "" : String(initialListingId),
   );
   const [targetUserId, setTargetUserId] = useState("");
-  const [reason, setReason] = useState<ReportReason>("scam");
+  const [leadId, setLeadId] = useState(
+    initialLeadId === undefined ? "" : String(initialLeadId),
+  );
+  const [reason, setReason] = useState<ReportReason>(
+    initialTarget === "lead" ? "inaccurate_info" : "scam",
+  );
   const [details, setDetails] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -116,26 +135,39 @@ export default function TenantReportsPage({
     setErrorMessage(null);
     setNotice(null);
 
-    const targetId = Number(target === "user" ? targetUserId : listingId);
+    const targetId = Number(
+      target === "user"
+        ? targetUserId
+        : target === "lead"
+          ? leadId
+          : listingId,
+    );
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
       setErrorMessage("Enter a valid ID greater than zero.");
       return;
     }
 
     const payload: ReportCreateRequest =
-      target === "user"
+      target === "lead"
         ? {
             target,
-            target_user_id: targetId,
-            reason,
+            lead_id: targetId,
+            reason: "inaccurate_info",
             details: details.trim(),
           }
-        : {
-            target,
-            listing_id: targetId,
-            reason,
-            details: details.trim(),
-          };
+        : target === "user"
+          ? {
+              target,
+              target_user_id: targetId,
+              reason,
+              details: details.trim(),
+            }
+          : {
+              target,
+              listing_id: targetId,
+              reason,
+              details: details.trim(),
+            };
 
     setIsSubmitting(true);
     try {
@@ -173,7 +205,7 @@ export default function TenantReportsPage({
           Back to dashboard
         </button>
         <p className="eyebrow" style={{ marginTop: 24 }}>
-          Room Rentals · Tenant reports
+          Room Rentals · User reports
         </p>
         <h1 id="tenant-reports-heading">Report an issue</h1>
         <p className="intro">
@@ -206,19 +238,38 @@ export default function TenantReportsPage({
           <label>
             What are you reporting?
             <select
-              onChange={(event) =>
-                setTarget(event.target.value as ReportTarget)
-              }
+              onChange={(event) => {
+                const nextTarget = event.target.value as ReportTarget;
+                setTarget(nextTarget);
+                if (nextTarget === "lead") {
+                  setReason("inaccurate_info");
+                }
+              }}
               style={fieldStyle}
               value={target}
             >
               <option value="listing">A listing</option>
               <option value="landlord">A landlord via their listing</option>
               <option value="user">A user account</option>
+              {profile.roles.includes("tenant") && (
+                <option value="lead">An enquiry record</option>
+              )}
             </select>
           </label>
 
-          {target === "user" ? (
+          {target === "lead" ? (
+            <label>
+              Lead record ID
+              <input
+                min="1"
+                onChange={(event) => setLeadId(event.target.value)}
+                required
+                style={fieldStyle}
+                type="number"
+                value={leadId}
+              />
+            </label>
+          ) : target === "user" ? (
             <label>
               User account ID
               <input
@@ -244,22 +295,28 @@ export default function TenantReportsPage({
             </label>
           )}
 
-          <label>
-            Reason
-            <select
-              onChange={(event) =>
-                setReason(event.target.value as ReportReason)
-              }
-              style={fieldStyle}
-              value={reason}
-            >
-              {reasons.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {target === "lead" ? (
+            <p className="tenant-lead-report-reason">
+              Lead reports are reviewed as inaccurate-record disputes.
+            </p>
+          ) : (
+            <label>
+              Reason
+              <select
+                onChange={(event) =>
+                  setReason(event.target.value as ReportReason)
+                }
+                style={fieldStyle}
+                value={reason}
+              >
+                {reasons.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <label>
             What happened? Include details that will help us review the report.

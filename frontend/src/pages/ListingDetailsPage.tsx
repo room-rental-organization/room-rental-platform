@@ -9,15 +9,18 @@ import {
   getMyRentalInterests,
   getPublicInterestOpportunities,
   getPublicListingMapLocation,
+  getListingTrustSummary,
   getSavedListingStatus,
   saveListing,
   type InterestOpportunity,
   type RentalInterest,
   type RentalInterestStatus,
+  type ListingTrustSummary,
 } from "../api";
 import AppLink from "../components/AppLink";
 import RentalInterestRegistrationForm from "../components/RentalInterestRegistrationForm";
 import RoomMap from "../components/RoomMap";
+import TrustStatusLabel from "../components/TrustStatusLabel";
 import type { Listing } from "../components/ListingCard";
 import type { Amenity } from "../types/listing";
 
@@ -27,7 +30,9 @@ type ListingDetailsPageProps = {
   isAuthenticated: boolean;
   isTenant: boolean;
   listingId: number;
+  matchExposureId?: number | null;
   onReportListing?: (listingId: number) => void;
+  onReportLandlord?: (listingId: number) => void;
   onNavigate: (path: string) => void;
   onRetrySessionRestore: () => void;
   sessionNotice: string | null;
@@ -100,8 +105,18 @@ function formatDate(value: string): string {
   if (Number.isNaN(date.getTime())) {
     return "Date unavailable";
   }
-
   return new Intl.DateTimeFormat("en-ZA", { dateStyle: "medium" }).format(date);
+}
+
+function formatDateTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "Date unavailable";
+  }
+  return new Intl.DateTimeFormat("en-ZA", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
 }
 
 const activeInterestStatuses: RentalInterestStatus[] = [
@@ -128,13 +143,20 @@ export default function ListingDetailsPage({
   isAuthenticated,
   isTenant,
   listingId,
+  matchExposureId,
   onReportListing,
+  onReportLandlord,
   onNavigate,
   onRetrySessionRestore,
   sessionNotice,
   sessionRestoreError,
 }: ListingDetailsPageProps) {
   const [listing, setListing] = useState<Listing | null>(null);
+  const [trustSummary, setTrustSummary] =
+    useState<ListingTrustSummary | null>(null);
+  const [trustSummaryError, setTrustSummaryError] = useState<string | null>(
+    null,
+  );
   const [publicMapPoint, setPublicMapPoint] = useState<{
     latitude: number;
     longitude: number;
@@ -230,7 +252,15 @@ export default function ListingDetailsPage({
     setContactRequestNotice(null);
     setIsSubmittingContactRequest(true);
     try {
-      await createContactRequest(accessToken, listingId);
+      if (matchExposureId != null) {
+        await createContactRequest(
+          accessToken,
+          listingId,
+          matchExposureId,
+        );
+      } else {
+        await createContactRequest(accessToken, listingId);
+      }
       setContactRequestNotice("Your contact request was submitted.");
     } catch (requestError: unknown) {
       setContactRequestError(
@@ -252,6 +282,8 @@ export default function ListingDetailsPage({
       setPublicMapPoint(null);
       setMapLocationError(null);
       setIsLoadingMapLocation(false);
+      setTrustSummary(null);
+      setTrustSummaryError(null);
       try {
         const response = await fetch(
           buildApiUrl(`/api/v1/listings/${listingId}`),
@@ -273,6 +305,17 @@ export default function ListingDetailsPage({
         }
 
         setListing(payload);
+        try {
+          setTrustSummary(await getListingTrustSummary(listingId));
+        } catch (trustError: unknown) {
+          if (!controller.signal.aborted) {
+            setTrustSummaryError(
+              trustError instanceof Error
+                ? trustError.message
+                : "Trust information could not be loaded.",
+            );
+          }
+        }
         if (
           typeof payload.approximate_latitude === "number" &&
           typeof payload.approximate_longitude === "number"
@@ -600,6 +643,104 @@ export default function ListingDetailsPage({
                 Report this listing
               </button>
             )}
+            {onReportLandlord !== undefined && (
+              <button
+                className="secondary-button"
+                onClick={() => onReportLandlord(listing.listing_id)}
+                type="button"
+              >
+                Report this landlord
+              </button>
+            )}
+            <section
+              aria-labelledby="landlord-trust-heading"
+              style={{
+                background: "#f7f9fa",
+                border: "1px solid #e3e7ed",
+                borderRadius: 10,
+                marginTop: 16,
+                padding: 18,
+              }}
+            >
+              <h2 id="landlord-trust-heading">Landlord trust information</h2>
+              {trustSummaryError !== null && (
+                <p role="status">Trust information is temporarily unavailable.</p>
+              )}
+              {trustSummary !== null && (
+                <>
+                  <dl
+                    style={{
+                      display: "grid",
+                      gap: "10px 20px",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                    }}
+                  >
+                    <div>
+                      <dt>Phone</dt>
+                      <dd>
+                        <TrustStatusLabel
+                          confirmedAt={trustSummary.phone_confirmed_at}
+                          status={trustSummary.phone_status}
+                        />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Identity</dt>
+                      <dd>
+                        <TrustStatusLabel
+                          confirmedAt={trustSummary.identity_confirmed_at}
+                          status={trustSummary.identity_status}
+                        />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Property authorization</dt>
+                      <dd>
+                        <TrustStatusLabel
+                          confirmedAt={
+                            trustSummary.property_authorization_confirmed_at
+                          }
+                          status={trustSummary.property_authorization_status}
+                        />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Listing moderation</dt>
+                      <dd>
+                        {trustSummary.listing_moderation_status ?? "Not available"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Last updated</dt>
+                      <dd>{formatDateTime(trustSummary.listing_updated_at)}</dd>
+                    </div>
+                    {trustSummary.listing_moderated_at !== null && (
+                      <div>
+                        <dt>Last moderated</dt>
+                        <dd>
+                          {formatDateTime(trustSummary.listing_moderated_at)}
+                        </dd>
+                      </div>
+                    )}
+                    <div>
+                      <dt>Active listings</dt>
+                      <dd>{trustSummary.active_listing_count}</dd>
+                    </div>
+                    <div>
+                      <dt>Account created</dt>
+                      <dd>
+                        {new Intl.DateTimeFormat("en-ZA", {
+                          dateStyle: "medium",
+                        }).format(new Date(trustSummary.account_created_at))}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p style={{ color: "#596579", fontSize: 13 }}>
+                    {trustSummary.verification_disclaimer}
+                  </p>
+                </>
+              )}
+            </section>
             <p style={{ color: "#596579", lineHeight: 1.7 }}>
               {listing.description}
             </p>

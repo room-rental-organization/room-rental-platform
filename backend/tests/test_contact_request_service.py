@@ -1,30 +1,45 @@
 import unittest
+from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.models.contact_request import ContactRequest
+from app.models.notification_outbox_event import NotificationOutboxEvent
 from app.services.contact_request_service import (
     ContactRequestDuplicateError,
     ContactRequestForbiddenError,
     ContactRequestListingUnavailableError,
+    ContactRequestMatchAttributionError,
     ContactRequestNotFoundError,
     ContactRequestService,
     ContactRequestStateError,
+    ContactRequestVerificationRequiredError,
 )
+from app.services.trust_verification_service import VerificationRequiredError
 
 
 class ContactRequestServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
+        monitor_patch = patch(
+            "app.services.abuse_monitoring_service.AbuseMonitoringService.evaluate_event",
+        )
+        monitor_patch.start()
+        self.addCleanup(monitor_patch.stop)
         self.service = ContactRequestService(self.db)
+        self.service._verification = Mock()
         self.requests = Mock()
         self.requests.get_pending_for_tenant_listing.return_value = None
+        self.requests.add_history.return_value = SimpleNamespace(history_id=77)
         self.service._requests = self.requests
         self.conversations = Mock()
         self.service._conversations = self.conversations
         self.service._listings = Mock()
         self.service._listings.get_by_id.return_value = Mock(landlord_id=8)
+        self.service._vacancies = Mock()
+        self.service._vacancies.get_open_for_listing.return_value = None
         self.leads = Mock()
         self.service._leads = self.leads
 
@@ -67,7 +82,79 @@ class ContactRequestServiceTests(unittest.TestCase):
                 "listing_id": 14,
             },
         )
+        outbox_event = next(
+            added
+            for added in (
+                call.args[0] for call in self.db.add.call_args_list
+            )
+            if isinstance(added, NotificationOutboxEvent)
+        )
+        self.assertIsInstance(outbox_event, NotificationOutboxEvent)
+        self.assertEqual(outbox_event.event_type, "enquiry_updated")
+        self.assertEqual(outbox_event.contact_request_history_id, 77)
+        self.service._verification.require_tenant_enquiry_verification.assert_called_once_with(
+            6,
+        )
         self.db.commit.assert_called_once()
+
+    def test_create_request_rejects_another_tenants_match_attribution(self) -> None:
+        self.db.get.return_value = SimpleNamespace(
+            tenant_id=7,
+            vacancy_id=31,
+            exposed_at=datetime.now(),
+        )
+        with patch(
+            "app.services.contact_request_service.ListingService"
+        ) as listing_service:
+            listing_service.return_value.get_public_listing.return_value = (
+                object()
+            )
+
+            with self.assertRaises(ContactRequestMatchAttributionError):
+                self.service.create_request(
+                    tenant_id=6,
+                    listing_id=14,
+                    match_exposure_id=801,
+                )
+
+        self.requests.add.assert_not_called()
+        self.db.commit.assert_not_called()
+
+    def test_create_request_requires_tenant_verification(self) -> None:
+        self.service._verification.require_tenant_enquiry_verification.side_effect = (
+            VerificationRequiredError("Tenant verification is required.")
+        )
+        with patch(
+            "app.services.contact_request_service.ListingService"
+        ) as listing_service:
+            listing_service.return_value.get_public_listing.return_value = (
+                object()
+            )
+
+            with self.assertRaises(
+                ContactRequestVerificationRequiredError,
+            ):
+                self.service.create_request(tenant_id=6, listing_id=14)
+
+        self.requests.add.assert_not_called()
+        self.db.commit.assert_not_called()
+
+    def test_create_request_and_lead_link_to_the_open_vacancy(self) -> None:
+        self.service._vacancies.get_open_for_listing.return_value = Mock(
+            vacancy_id=31,
+        )
+
+        with patch(
+            "app.services.contact_request_service.ListingService"
+        ) as listing_service:
+            listing_service.return_value.get_public_listing.return_value = (
+                object()
+            )
+            result = self.service.create_request(tenant_id=6, listing_id=14)
+
+        self.assertEqual(result.vacancy_id, 31)
+        lead_kwargs = self.leads.ensure_for_contact_request.call_args.kwargs
+        self.assertEqual(lead_kwargs["vacancy_id"], 31)
 
     def test_create_request_rejects_an_existing_pending_request(self) -> None:
         self.requests.get_pending_for_tenant_listing.return_value = ContactRequest(
@@ -89,7 +176,7 @@ class ContactRequestServiceTests(unittest.TestCase):
         self.requests.add.assert_not_called()
         self.conversations.create_for_contact_request.assert_not_called()
         self.leads.ensure_for_contact_request.assert_not_called()
-        self.db.commit.assert_not_called()
+        self.db.commit.assert_called_once()
 
     def test_concurrent_duplicate_request_is_mapped_after_unique_violation(
         self,

@@ -7,15 +7,17 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_current_user
 from app.api.v1.endpoints.trust_verification import (
-    admin_dependency,
+    admin_evidence_dependency,
+    admin_review_dependency,
     get_trust_verification_service,
     get_whatsapp_service,
-    landlord_dependency,
+    verification_user_dependency,
 )
 from app.api.v1.router import api_router
 from app.models.role import Role
 from app.models.user import User
 from app.schemas.trust_verification import (
+    AdminVerificationEvidenceResponse,
     AdminVerificationRequestResponse,
     PublicLandlordTrustResponse,
     VerificationRequestResponse,
@@ -40,10 +42,15 @@ class TrustVerificationEndpointTests(unittest.TestCase):
         self.app.dependency_overrides[get_whatsapp_service] = (
             lambda: self.whatsapp_service
         )
-        self.app.dependency_overrides[landlord_dependency] = (
+        self.app.dependency_overrides[verification_user_dependency] = (
             lambda: self.landlord
         )
-        self.app.dependency_overrides[admin_dependency] = lambda: self.admin
+        self.app.dependency_overrides[admin_evidence_dependency] = (
+            lambda: self.admin
+        )
+        self.app.dependency_overrides[admin_review_dependency] = (
+            lambda: self.admin
+        )
         self.client = TestClient(self.app)
 
     def tearDown(self) -> None:
@@ -52,7 +59,7 @@ class TrustVerificationEndpointTests(unittest.TestCase):
     def test_landlord_submission_uses_authenticated_user_and_hides_statement(self) -> None:
         self.service.submit.return_value = VerificationRequestResponse(
             request_id=11,
-            verification_type="identity",
+            verification_type="landlord_identity",
             listing_id=None,
             status="pending",
             decision_reason=None,
@@ -64,7 +71,7 @@ class TrustVerificationEndpointTests(unittest.TestCase):
         response = self.client.post(
             "/api/v1/users/me/trust-verifications",
             json={
-                "verification_type": "identity",
+                "verification_type": "landlord_identity",
                 "evidence_statement": "I can present identity evidence securely.",
             },
         )
@@ -89,7 +96,7 @@ class TrustVerificationEndpointTests(unittest.TestCase):
         self.service.decide.return_value = AdminVerificationRequestResponse(
             request_id=11,
             user_id=8,
-            verification_type="identity",
+            verification_type="landlord_identity",
             listing_id=None,
             status="approved",
             evidence_statement="I can present identity evidence securely.",
@@ -113,7 +120,7 @@ class TrustVerificationEndpointTests(unittest.TestCase):
         self.assertEqual(self.service.decide.call_args.args[1], 4)
 
     def test_admin_route_rejects_non_admin_role(self) -> None:
-        self.app.dependency_overrides.pop(admin_dependency)
+        self.app.dependency_overrides.pop(admin_review_dependency)
         self.app.dependency_overrides[get_current_user] = lambda: User(user_id=7)
         roles = Mock()
         roles.list_for_user.return_value = [Role(role_id=3, name="tenant")]
@@ -141,13 +148,100 @@ class TrustVerificationEndpointTests(unittest.TestCase):
             self.landlord.phone_no,
         )
 
+    def test_evidence_upload_returns_metadata_without_document_content(self) -> None:
+        self.service.add_evidence.return_value = AdminVerificationEvidenceResponse(
+            evidence_id=31,
+            content_type="application/pdf",
+            file_size_bytes=17,
+            uploaded_at=datetime(2026, 11, 24),
+        )
+
+        response = self.client.post(
+            "/api/v1/users/me/trust-verifications/11/evidence",
+            files={
+                "document": (
+                    "identity.pdf",
+                    b"%PDF-1.7 sample",
+                    "application/pdf",
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["evidence_id"], 31)
+        self.assertNotIn("document_url", response.json())
+        self.assertNotIn("encrypted_content", response.json())
+        self.service.add_evidence.assert_called_once_with(
+            11,
+            8,
+            b"%PDF-1.7 sample",
+            "application/pdf",
+        )
+
+    def test_admin_evidence_route_rejects_non_admin(self) -> None:
+        self.app.dependency_overrides.pop(admin_evidence_dependency)
+        self.app.dependency_overrides[get_current_user] = lambda: User(user_id=7)
+        roles = Mock()
+        roles.list_for_user.return_value = [Role(role_id=3, name="tenant")]
+
+        with patch(
+            "app.api.dependencies.RoleRepository",
+            return_value=roles,
+        ):
+            response = self.client.get(
+                "/api/v1/admin/trust-verifications/11/evidence",
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.service.list_evidence_for_admin.assert_not_called()
+
+    def test_admin_evidence_download_is_uncached_attachment(self) -> None:
+        self.service.download_evidence_for_admin.return_value = (
+            b"%PDF-1.7 sample",
+            "application/pdf",
+        )
+
+        response = self.client.get(
+            "/api/v1/admin/trust-verifications/11/evidence/31",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"%PDF-1.7 sample")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertIn("attachment", response.headers["content-disposition"])
+        self.service.download_evidence_for_admin.assert_called_once_with(
+            11,
+            31,
+            4,
+        )
+
+    def test_invalid_account_phone_maps_to_validation_error(self) -> None:
+        self.whatsapp_service.start_verification.side_effect = ValueError(
+            "Invalid account phone.",
+        )
+
+        response = self.client.post(
+            "/api/v1/users/me/phone-verification",
+            json={"consent": True},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn(self.landlord.phone_no, response.text)
+
     def test_public_trust_endpoint_returns_safe_status_only(self) -> None:
         self.service.public_trust_for_listing.return_value = (
             PublicLandlordTrustResponse(
                 phone_verified=True,
+                phone_status="verified",
+                phone_confirmed_at=datetime(2025, 1, 1),
                 identity_status="unverified",
                 property_authorization_status="under_review",
-                listing_verification_status="under_review",
+                identity_confirmed_at=None,
+                property_authorization_confirmed_at=None,
+                listing_moderation_status="approved",
+                listing_moderated_at=datetime(2025, 1, 1),
+                listing_updated_at=datetime(2025, 1, 2),
+                verification_disclaimer="Checks are not guarantees.",
                 active_listing_count=2,
                 account_created_at=datetime(2025, 1, 1),
             )
@@ -156,7 +250,8 @@ class TrustVerificationEndpointTests(unittest.TestCase):
         response = self.client.get("/api/v1/listings/12/trust")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["listing_verification_status"], "under_review")
+        self.assertEqual(response.json()["property_authorization_status"], "under_review")
+        self.assertEqual(response.json()["listing_moderation_status"], "approved")
         for sensitive_field in (
             "phone_no",
             "identity_number",

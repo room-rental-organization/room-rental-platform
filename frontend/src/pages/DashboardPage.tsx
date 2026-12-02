@@ -2,23 +2,32 @@ import { useEffect, useState } from "react";
 
 import {
   cancelContactRequest,
+  createMyTenantRentalProfile,
   createReview,
   deleteSavedListing,
   deleteSavedSearch,
+  getMyReadyToMoveStatus,
   getMyContactRequests,
   getMyReviews,
   getMySavedListings,
   getMySavedSearches,
   updateSavedSearchAlerts,
   type ContactRequest,
+  type ReadyToMoveStatus,
   type Review,
   type SavedSearch,
+  type TenantRentalProfile,
   type UserProfile,
 } from "../api";
 import AppLink from "../components/AppLink";
 import TenantFutureRentalOpportunitiesPanel from "../components/TenantFutureRentalOpportunitiesPanel";
+import TenantLeadsPanel from "../components/TenantLeadsPanel";
 import RentalInterestNotificationsPanel from "../components/RentalInterestNotificationsPanel";
 import TenantRentalInterestsPanel from "../components/TenantRentalInterestsPanel";
+import TenantRentalProfilePage, {
+  ProfileCompletenessIndicator,
+  TenantSuitableVacancies,
+} from "../components/TenantRentalProfilePage";
 import type { Listing } from "../types/listing";
 import "./DashboardPage.css";
 
@@ -31,6 +40,7 @@ type DashboardPageProps = {
   role: DashboardRole;
   onSignOut: () => void;
   onOpenReports: () => void;
+  onOpenSupport: () => void;
 };
 
 const dashboardContent: Record<
@@ -101,6 +111,88 @@ function getSavedSearchPath(search: SavedSearch): string {
   return query === "" ? "/" : `/?${query}`;
 }
 
+function TenantRentalStatusCard({
+  profile,
+  status,
+  isLoading,
+  error,
+  onRetry,
+  onEditProfile,
+}: {
+  profile: TenantRentalProfile | null;
+  status: ReadyToMoveStatus | null;
+  isLoading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onEditProfile: () => void;
+}) {
+  return (
+    <section
+      aria-labelledby="tenant-rental-status-heading"
+      className="tenant-panel tenant-rental-status"
+    >
+      <div className="tenant-panel-heading">
+        <div>
+          <p className="tenant-eyebrow tenant-eyebrow-muted">YOUR RENTAL PLAN</p>
+          <h2 id="tenant-rental-status-heading">Rental profile and status</h2>
+        </div>
+      </div>
+      {isLoading ? (
+        <p className="tenant-inline-state" role="status">
+          Loading your rental profile status…
+        </p>
+      ) : error !== null || profile === null || status === null ? (
+        <div>
+          <p className="message message-error" role="alert">
+            {error ?? "Your rental profile status is unavailable."}
+          </p>
+          <button
+            className="tenant-review-button"
+            onClick={onRetry}
+            type="button"
+          >
+            Try again
+          </button>
+          <button
+            className="tenant-review-button"
+            onClick={onEditProfile}
+            type="button"
+          >
+            Open rental profile
+          </button>
+        </div>
+      ) : (
+        <>
+          <p className="tenant-rental-status-summary">
+            {profile.completeness.is_complete
+              ? "Your rental profile is complete."
+              : "Your rental profile needs a few more details before it can be used for matching."}
+          </p>
+          <ProfileCompletenessIndicator profile={profile} />
+          <p className="tenant-rental-participation">
+            Ready-to-Move participation:{" "}
+            <strong>
+              {status.participation_status === "active" &&
+              !status.consent_is_current
+                ? "Consent update needed"
+                : status.participation_status}
+            </strong>
+          </p>
+          <button
+            className="tenant-review-button"
+            onClick={onEditProfile}
+            type="button"
+          >
+            {profile.completeness.is_complete
+              ? "Update rental profile"
+              : "Complete rental profile"}
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function DashboardPage({
   accessToken,
   onNavigate,
@@ -108,10 +200,29 @@ export default function DashboardPage({
   role,
   onSignOut,
   onOpenReports,
+  onOpenSupport,
 }: DashboardPageProps) {
   const content = dashboardContent[role];
   const [activeView, setActiveView] = useState("overview");
   const [rentalInterestRefreshKey, setRentalInterestRefreshKey] = useState(0);
+  const [rentalProfile, setRentalProfile] =
+    useState<TenantRentalProfile | null>(null);
+  const [readyToMoveStatus, setReadyToMoveStatus] =
+    useState<ReadyToMoveStatus | null>(null);
+  const [rentalStatusError, setRentalStatusError] = useState<string | null>(
+    null,
+  );
+  const [isLoadingRentalStatus, setIsLoadingRentalStatus] = useState(true);
+  const [rentalStatusReloadKey, setRentalStatusReloadKey] = useState(0);
+  const [notificationVacancyId, setNotificationVacancyId] = useState<
+    number | null
+  >(null);
+  const [notificationLeadId, setNotificationLeadId] = useState<number | null>(
+    null,
+  );
+  const [contactRequestsReloadKey, setContactRequestsReloadKey] = useState(0);
+  const [savedListingsReloadKey, setSavedListingsReloadKey] = useState(0);
+  const [savedSearchesReloadKey, setSavedSearchesReloadKey] = useState(0);
   const [contactRequests, setContactRequests] = useState<ContactRequest[]>([]);
   const [contactRequestsError, setContactRequestsError] = useState<
     string | null
@@ -166,6 +277,66 @@ export default function DashboardPage({
   >(null);
 
   useEffect(() => {
+    if (role !== "tenant" || activeView !== "overview") {
+      return;
+    }
+
+    let active = true;
+    setIsLoadingRentalStatus(true);
+    setRentalStatusError(null);
+    setRentalProfile(null);
+    setReadyToMoveStatus(null);
+
+    Promise.all([
+      createMyTenantRentalProfile(accessToken),
+      getMyReadyToMoveStatus(accessToken),
+    ])
+      .then(([profileResult, statusResult]) => {
+        if (active) {
+          setRentalProfile(profileResult);
+          setReadyToMoveStatus(statusResult);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setRentalStatusError(
+            error instanceof Error
+              ? error.message
+              : "Your rental profile status could not be loaded.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsLoadingRentalStatus(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accessToken, activeView, rentalStatusReloadKey, role]);
+
+  function openNotificationEnquiry(requestId: number): void {
+    setActiveView("activity");
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById(`tenant-contact-request-${requestId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }
+
+  function openNotificationVacancy(vacancyId: number): void {
+    setNotificationVacancyId(vacancyId);
+    setActiveView("overview");
+  }
+
+  function openNotificationLead(leadId: number): void {
+    setNotificationLeadId(leadId);
+    setActiveView("activity");
+  }
+
+  useEffect(() => {
     if (role !== "tenant") {
       return;
     }
@@ -200,7 +371,7 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, role]);
+  }, [accessToken, contactRequestsReloadKey, role]);
 
   useEffect(() => {
     if (role !== "tenant") {
@@ -237,7 +408,7 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, role]);
+  }, [accessToken, role, savedListingsReloadKey]);
 
   useEffect(() => {
     if (role !== "tenant") {
@@ -311,7 +482,7 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, role]);
+  }, [accessToken, role, savedSearchesReloadKey]);
 
   async function handleCancelContactRequest(
     requestId: number,
@@ -436,22 +607,15 @@ export default function DashboardPage({
   }
 
   if (role === "tenant") {
-    const contactRequestsUnavailable =
-      isLoadingContactRequests || contactRequestsError !== null;
-    const pendingCount = contactRequests.filter(
-      (request) => request.status === "pending",
-    ).length;
-    const respondedCount = contactRequests.filter(
-      (request) =>
-        request.status === "approved" || request.status === "rejected",
-    ).length;
     const recentRequests = [...contactRequests]
       .sort(
         (first, second) =>
           new Date(second.requested_at).getTime() -
           new Date(first.requested_at).getTime(),
       )
-      .slice(0, activeView === "enquiries" ? undefined : 5);
+      .slice(0, activeView === "activity" ? undefined : 5);
+    const visibleSavedListings =
+      activeView === "saved" ? savedListings : savedListings.slice(0, 3);
 
     return (
       <main className="page-shell tenant-page">
@@ -482,6 +646,13 @@ export default function DashboardPage({
               >
                 Messages
               </AppLink>
+              <AppLink
+                className="tenant-nav-link"
+                href="/tenant/trust"
+                onNavigate={onNavigate}
+              >
+                Verification
+              </AppLink>
               <button
                 className="tenant-signout"
                 onClick={onSignOut}
@@ -499,8 +670,8 @@ export default function DashboardPage({
                 Welcome back, {profile.full_name.trim().split(/\s+/)[0]}.
               </h1>
               <p>
-                Keep track of your room enquiries and find your next place to
-                call home.
+                Start with open vacancies that fit your plans, then keep your
+                enquiries and saved rooms in one place.
               </p>
               <AppLink
                 className="tenant-hero-button"
@@ -522,56 +693,13 @@ export default function DashboardPage({
             </div>
           </section>
 
-          <section
-            aria-label="Contact request overview"
-            className="tenant-stat-grid"
-          >
-            <article className="tenant-stat-card">
-              <span aria-hidden="true" className="tenant-stat-icon">
-                ↗
-              </span>
-              <div>
-                <p>Total enquiries</p>
-                <strong>
-                  {contactRequestsUnavailable ? "—" : contactRequests.length}
-                </strong>
-              </div>
-            </article>
-            <article className="tenant-stat-card">
-              <span
-                aria-hidden="true"
-                className="tenant-stat-icon tenant-icon-pending"
-              >
-                ◷
-              </span>
-              <div>
-                <p>Awaiting reply</p>
-                <strong>
-                  {contactRequestsUnavailable ? "—" : pendingCount}
-                </strong>
-              </div>
-            </article>
-            <article className="tenant-stat-card">
-              <span
-                aria-hidden="true"
-                className="tenant-stat-icon tenant-icon-replied"
-              >
-                ✓
-              </span>
-              <div>
-                <p>Replies received</p>
-                <strong>
-                  {contactRequestsUnavailable ? "—" : respondedCount}
-                </strong>
-              </div>
-            </article>
-          </section>
-
           <nav className="workspace-tabs" aria-label="Tenant workspace">
             {[
               ["overview", "Overview"],
-              ["saved", "Saved rooms & searches"],
-              ["enquiries", "Enquiries & reviews"],
+              ["activity", "My rental activity"],
+              ["saved", "Saved accommodation"],
+              ["notifications", "Notifications"],
+              ["profile", "Rental profile"],
               ["future", "Future interests"],
             ].map(([value, label]) => (
               <button
@@ -587,12 +715,56 @@ export default function DashboardPage({
           <div className="tenant-content-grid">
             <div className="tenant-main-column">
               {activeView === "overview" && (
-                <div>
+                <div className="tenant-overview-sections">
+                  <TenantRentalStatusCard
+                    error={rentalStatusError}
+                    isLoading={isLoadingRentalStatus}
+                    onEditProfile={() => setActiveView("profile")}
+                    onRetry={() =>
+                      setRentalStatusReloadKey((version) => version + 1)
+                    }
+                    profile={rentalProfile}
+                    status={readyToMoveStatus}
+                  />
+                  {rentalProfile !== null && readyToMoveStatus !== null && (
+                    <TenantSuitableVacancies
+                      accessToken={accessToken}
+                      onNavigate={onNavigate}
+                      profile={rentalProfile}
+                      requestedVacancyId={notificationVacancyId}
+                      status={readyToMoveStatus}
+                    />
+                  )}
                   <RentalInterestNotificationsPanel
                     accessToken={accessToken}
                     onNavigate={onNavigate}
+                    onOpenEnquiry={openNotificationEnquiry}
+                    onOpenLead={openNotificationLead}
+                    onOpenVacancy={openNotificationVacancy}
+                    onOpenProfile={() => setActiveView("profile")}
+                    vacancyActionLabel="Check current matches"
+                    compact
+                    onViewHistory={() => setActiveView("notifications")}
                   />
                 </div>
+              )}
+              {activeView === "activity" && (
+                <TenantLeadsPanel
+                  accessToken={accessToken}
+                  focusLeadId={notificationLeadId}
+                  onNavigate={onNavigate}
+                />
+              )}
+              {activeView === "notifications" && (
+                <RentalInterestNotificationsPanel
+                  accessToken={accessToken}
+                  onNavigate={onNavigate}
+                  onOpenEnquiry={openNotificationEnquiry}
+                  onOpenLead={openNotificationLead}
+                  onOpenVacancy={openNotificationVacancy}
+                  onOpenProfile={() => setActiveView("profile")}
+                  vacancyActionLabel="Check current matches"
+                />
               )}
               {activeView === "future" && (
                 <div>
@@ -610,10 +782,16 @@ export default function DashboardPage({
                   />
                 </div>
               )}
+              {activeView === "profile" && (
+                <TenantRentalProfilePage
+                  accessToken={accessToken}
+                  onNavigate={onNavigate}
+                />
+              )}
               <section
                 aria-labelledby="contact-requests-heading"
                 className="tenant-panel tenant-requests-panel"
-                hidden={activeView !== "overview" && activeView !== "enquiries"}
+                hidden={activeView !== "overview" && activeView !== "activity"}
               >
                 <div className="tenant-panel-heading">
                   <div>
@@ -622,10 +800,14 @@ export default function DashboardPage({
                     </p>
                     <h2 id="contact-requests-heading">Your enquiries</h2>
                   </div>
-                  {activeView === "overview" && contactRequests.length > 5 && (
-                    <span className="tenant-count">
-                      Latest 5 of {contactRequests.length}
-                    </span>
+                  {activeView === "overview" && (
+                    <button
+                      className="tenant-panel-link"
+                      onClick={() => setActiveView("activity")}
+                      type="button"
+                    >
+                      View rental activity
+                    </button>
                   )}
                 </div>
 
@@ -635,9 +817,18 @@ export default function DashboardPage({
                   </p>
                 )}
                 {contactRequestsError !== null && (
-                  <p className="message message-error" role="alert">
-                    {contactRequestsError}
-                  </p>
+                  <div className="message message-error" role="alert">
+                    <p>{contactRequestsError}</p>
+                    <button
+                      className="tenant-review-button"
+                      onClick={() =>
+                        setContactRequestsReloadKey((version) => version + 1)
+                      }
+                      type="button"
+                    >
+                      Retry
+                    </button>
+                  </div>
                 )}
                 {contactRequestActionError !== null && (
                   <p className="message message-error" role="alert">
@@ -701,6 +892,7 @@ export default function DashboardPage({
                         return (
                           <li
                             className="tenant-request-item"
+                            id={`tenant-contact-request-${contactRequest.request_id}`}
                             key={contactRequest.request_id}
                           >
                             <div
@@ -890,6 +1082,15 @@ export default function DashboardPage({
                   >
                     Browse rooms <span aria-hidden="true">→</span>
                   </AppLink>
+                  {activeView === "overview" && (
+                    <button
+                      className="tenant-panel-link"
+                      onClick={() => setActiveView("saved")}
+                      type="button"
+                    >
+                      Saved accommodation
+                    </button>
+                  )}
                 </div>
 
                 {isLoadingSavedListings && (
@@ -898,9 +1099,18 @@ export default function DashboardPage({
                   </p>
                 )}
                 {savedListingsError !== null && (
-                  <p className="message message-error" role="alert">
-                    {savedListingsError}
-                  </p>
+                  <div className="message message-error" role="alert">
+                    <p>{savedListingsError}</p>
+                    <button
+                      className="tenant-review-button"
+                      onClick={() =>
+                        setSavedListingsReloadKey((version) => version + 1)
+                      }
+                      type="button"
+                    >
+                      Retry
+                    </button>
+                  </div>
                 )}
                 {!isLoadingSavedListings &&
                   savedListingsError === null &&
@@ -913,7 +1123,7 @@ export default function DashboardPage({
                   savedListingsError === null &&
                   savedListings.length > 0 && (
                     <ul className="tenant-saved-search-list">
-                      {savedListings.map((listing) => (
+                      {visibleSavedListings.map((listing) => (
                         <li className="tenant-saved-room" key={listing.listing_id}>
                           {listing.photos[0] && <img className="tenant-saved-room-cover" src={listing.photos[0].url} alt="" loading="lazy" />}
                           <div>
@@ -955,6 +1165,15 @@ export default function DashboardPage({
                       ))}
                     </ul>
                   )}
+                  {activeView === "overview" && savedListings.length > 3 && (
+                    <button
+                      className="tenant-panel-link"
+                      onClick={() => setActiveView("saved")}
+                      type="button"
+                    >
+                      View all saved rooms
+                    </button>
+                  )}
               </section>
 
               <section
@@ -977,6 +1196,16 @@ export default function DashboardPage({
                     Find rooms <span aria-hidden="true">→</span>
                   </AppLink>
                 </div>
+                <p className="tenant-saved-alerts-note">
+                  Vacancy and saved-search alerts appear in your notifications.
+                  <button
+                    className="tenant-panel-link"
+                    onClick={() => setActiveView("notifications")}
+                    type="button"
+                  >
+                    Review vacancy alerts
+                  </button>
+                </p>
 
                 {isLoadingSavedSearches && (
                   <p className="tenant-inline-state" role="status">
@@ -984,9 +1213,18 @@ export default function DashboardPage({
                   </p>
                 )}
                 {savedSearchesError !== null && (
-                  <p className="message message-error" role="alert">
-                    {savedSearchesError}
-                  </p>
+                  <div className="message message-error" role="alert">
+                    <p>{savedSearchesError}</p>
+                    <button
+                      className="tenant-review-button"
+                      onClick={() =>
+                        setSavedSearchesReloadKey((version) => version + 1)
+                      }
+                      type="button"
+                    >
+                      Retry
+                    </button>
+                  </div>
                 )}
                 {savedSearchActionError !== null && (
                   <p className="message message-error" role="alert">
@@ -1111,6 +1349,14 @@ export default function DashboardPage({
                   type="button"
                 >
                   Report an issue <span aria-hidden="true">→</span>
+                </button>
+                <button
+                  className="tenant-help-link"
+                  onClick={onOpenSupport}
+                  type="button"
+                >
+                  Request account or technical help{" "}
+                  <span aria-hidden="true">→</span>
                 </button>
               </section>
             </aside>

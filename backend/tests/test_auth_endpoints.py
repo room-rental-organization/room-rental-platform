@@ -115,6 +115,10 @@ class AuthEndpointTests(unittest.TestCase):
                 "app.api.v1.endpoints.auth.get_settings",
                 return_value=Mock(access_token_expire_minutes=30),
             ),
+            patch(
+                "app.api.v1.endpoints.auth.actor_role_for_user",
+                return_value="tenant",
+            ),
         ):
             response = self.client.post(
                 "/api/v1/auth/login",

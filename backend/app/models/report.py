@@ -21,8 +21,11 @@ class Report(Base):
     __tablename__ = "report"
     __table_args__ = (
         CheckConstraint(
-            "(listing_id IS NOT NULL AND target_user_id IS NULL "
-            "AND lead_id IS NULL) OR "
+            "priority IN ('low', 'normal', 'high', 'urgent')",
+            name="report_priority_check",
+        ),
+        CheckConstraint(
+            "(listing_id IS NOT NULL AND lead_id IS NULL) OR "
             "(listing_id IS NULL AND target_user_id IS NOT NULL "
             "AND lead_id IS NULL) OR "
             "(listing_id IS NULL AND target_user_id IS NULL "
@@ -83,6 +86,8 @@ class Report(Base):
             "unauthorized_property",
             "harassment",
             "fake_account",
+            "suspicious_payment_request",
+            "policy_violation",
             "other",
             name="report_reason_enum",
             create_type=False,
@@ -101,11 +106,27 @@ class Report(Base):
         nullable=False,
         server_default="open",
     )
+    priority: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="normal",
+        server_default="normal",
+    )
     details: Mapped[str | None] = mapped_column(Text)
+    closure_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         nullable=False,
         server_default=func.now(),
+    )
+    assigned_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
+    )
+    escalated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
     )
 
 
@@ -141,6 +162,8 @@ class ReportHistory(Base):
             "resolved",
             "dismissed",
             "note_added",
+            "priority_changed",
+            "escalated",
             name="report_action_enum",
             create_type=False,
         ),

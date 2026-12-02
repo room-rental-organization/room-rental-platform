@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   approveListing,
+  getRemovedListings,
   getListingModerationHistory,
   getPendingListings,
   getPublishedListings,
   hideListing,
   rejectListing,
+  requestListingCorrections,
+  restoreListing,
   type UserProfile,
 } from "../api";
 import type {
@@ -18,7 +21,13 @@ import "./AdminModerationDashboardPage.css";
 type AdminModerationDashboardPageProps = {
   accessToken: string;
   profile: UserProfile;
+  onOpenAdminHome: () => void;
+  onOpenUsers: () => void;
+  onOpenVacancies: () => void;
+  onOpenNotifications: () => void;
+  onOpenLeads: () => void;
   onOpenReports: () => void;
+  onOpenTrust: () => void;
   onSignOut: () => void;
 };
 
@@ -42,16 +51,23 @@ function formatDate(value: string): string {
 export default function AdminModerationDashboardPage({
   accessToken,
   profile,
+  onOpenAdminHome,
+  onOpenUsers,
+  onOpenVacancies,
+  onOpenNotifications,
+  onOpenLeads,
   onOpenReports,
+  onOpenTrust,
   onSignOut,
 }: AdminModerationDashboardPageProps) {
   const [selectedListingId, setSelectedListingId] = useState<number | null>(null);
   const reviewDialog = useRef<HTMLDialogElement>(null);
   const [pendingListings, setPendingListings] = useState<Listing[]>([]);
   const [publishedListings, setPublishedListings] = useState<Listing[]>([]);
-  const [listingView, setListingView] = useState<"pending" | "published">(
-    "pending",
-  );
+  const [removedListings, setRemovedListings] = useState<Listing[]>([]);
+  const [listingView, setListingView] = useState<
+    "pending" | "published" | "removed"
+  >("pending");
   const [searchQuery, setSearchQuery] = useState("");
   const [reasons, setReasons] = useState<Record<number, string>>({});
   const [histories, setHistories] = useState<
@@ -63,9 +79,11 @@ export default function AdminModerationDashboardPage({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const selectedListing = [...pendingListings, ...publishedListings].find(
-    item => item.listing_id === selectedListingId,
-  );
+  const selectedListing = [
+    ...pendingListings,
+    ...publishedListings,
+    ...removedListings,
+  ].find((item) => item.listing_id === selectedListingId);
   useEffect(() => {
     if (selectedListing !== undefined) {
       if (!reviewDialog.current?.open) reviewDialog.current?.showModal();
@@ -74,7 +92,11 @@ export default function AdminModerationDashboardPage({
     }
   }, [selectedListing]);
   const currentListings =
-    listingView === "pending" ? pendingListings : publishedListings;
+    listingView === "pending"
+      ? pendingListings
+      : listingView === "published"
+        ? publishedListings
+        : removedListings;
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
   const filteredListings = currentListings.filter((listing) =>
     [
@@ -86,12 +108,14 @@ export default function AdminModerationDashboardPage({
   );
 
   async function refreshListings(): Promise<void> {
-    const [pending, published] = await Promise.all([
+    const [pending, published, removed] = await Promise.all([
       getPendingListings(accessToken),
       getPublishedListings(accessToken),
+      getRemovedListings(accessToken),
     ]);
     setPendingListings(pending);
     setPublishedListings(published);
+    setRemovedListings(removed);
   }
 
   useEffect(() => {
@@ -99,13 +123,15 @@ export default function AdminModerationDashboardPage({
 
     async function loadDashboard(): Promise<void> {
       try {
-        const [pending, published] = await Promise.all([
+        const [pending, published, removed] = await Promise.all([
           getPendingListings(accessToken),
           getPublishedListings(accessToken),
+          getRemovedListings(accessToken),
         ]);
         if (active) {
           setPendingListings(pending);
           setPublishedListings(published);
+          setRemovedListings(removed);
         }
       } catch (error: unknown) {
         if (active) {
@@ -128,7 +154,11 @@ export default function AdminModerationDashboardPage({
     listingId: number,
     action: () => Promise<Listing>,
     successMessage: string,
+    confirmationMessage: string,
   ): Promise<void> {
+    if (!window.confirm(confirmationMessage)) {
+      return;
+    }
     setBusyListingId(listingId);
     setErrorMessage(null);
     setNotice(null);
@@ -182,12 +212,18 @@ export default function AdminModerationDashboardPage({
     }
   }
 
-  function renderListing(listing: Listing, isPublished: boolean, detail = false) {
+  function renderListing(
+    listing: Listing,
+    view: "pending" | "published" | "removed",
+    detail = false,
+  ) {
+    const isPublished = view === "published";
+    const isRemoved = view === "removed";
     if (!detail) return <li className="admin-listing-row" key={listing.listing_id}>
       {listing.photos[0] ? <img src={listing.photos[0].url} alt="" loading="lazy" /> : <span className="admin-row-placeholder" aria-hidden="true">&#8962;</span>}
       <div><span className="eyebrow">{listing.area_name ?? listing.room_type.replaceAll("_", " ")}</span><h3>{listing.title}</h3><p>{listing.address}</p></div>
       <div className="admin-row-price"><strong>R {Number(listing.monthly_rent).toLocaleString("en-ZA")}</strong><small>per month</small></div>
-      <span className={`moderation-status ${isPublished ? "is-published" : "is-pending"}`}>{isPublished ? "Published" : "Needs review"}</span>
+      <span className={`moderation-status ${isPublished ? "is-published" : "is-pending"}`}>{isPublished ? "Published" : isRemoved ? "Removed" : "Needs review"}</span>
       <button className="secondary-button" type="button" onClick={() => setSelectedListingId(listing.listing_id)} aria-label={`Review ${listing.title}`}>Review &rarr;</button>
     </li>;
 
@@ -221,7 +257,7 @@ export default function AdminModerationDashboardPage({
               <span
                 className={`moderation-status ${isPublished ? "is-published" : "is-pending"}`}
               >
-                {isPublished ? "Published" : "Needs review"}
+                {isPublished ? "Published" : isRemoved ? "Removed" : "Needs review"}
               </span>
             </div>
             <p className="moderation-listing-description">
@@ -242,7 +278,9 @@ export default function AdminModerationDashboardPage({
         <label className="moderation-reason">
           {isPublished
             ? "Reason for hiding this listing"
-            : "Decision reason (required to reject)"}
+            : isRemoved
+              ? "Reason for restoring this listing"
+              : "Decision reason (required to reject or request corrections)"}
           <textarea
             onChange={(event) =>
               setReasons((current) => ({
@@ -256,7 +294,7 @@ export default function AdminModerationDashboardPage({
         </label>
 
         <div className="moderation-actions">
-          {!isPublished && (
+          {view === "pending" && (
             <>
               <button
                 className="primary-button"
@@ -271,11 +309,34 @@ export default function AdminModerationDashboardPage({
                         reason.trim() || undefined,
                       ),
                     "The listing was approved.",
+                      `Approve listing #${listing.listing_id}? It will be published to users.`,
                   )
                 }
                 type="button"
               >
                 Approve
+              </button>
+              <button
+                className="secondary-button"
+                disabled={
+                  busyListingId === listing.listing_id || !reason.trim()
+                }
+                onClick={() =>
+                  void runAction(
+                    listing.listing_id,
+                    () =>
+                      requestListingCorrections(
+                        accessToken,
+                        listing.listing_id,
+                        reason,
+                      ),
+                    "Corrections were requested and the listing was returned to drafts.",
+                      `Request corrections for listing #${listing.listing_id} and remove it from review?`,
+                  )
+                }
+                type="button"
+              >
+                Request corrections
               </button>
               <button
                 className="secondary-button danger-button"
@@ -292,6 +353,7 @@ export default function AdminModerationDashboardPage({
                         reason,
                       ),
                     "The listing was returned to the landlord for changes.",
+                      `Reject listing #${listing.listing_id}?`,
                   )
                 }
                 type="button"
@@ -300,7 +362,7 @@ export default function AdminModerationDashboardPage({
               </button>
             </>
           )}
-          {isPublished && (
+          {view === "published" && (
             <button
               className="secondary-button danger-button"
               disabled={
@@ -312,11 +374,32 @@ export default function AdminModerationDashboardPage({
                   () =>
                     hideListing(accessToken, listing.listing_id, reason),
                   "The published listing was hidden.",
+                  `Hide listing #${listing.listing_id} from public search?`,
                 )
               }
               type="button"
             >
               Hide listing
+            </button>
+          )}
+          {view === "removed" && (
+            <button
+              className="primary-button"
+              disabled={
+                busyListingId === listing.listing_id || !reason.trim()
+              }
+              onClick={() =>
+                void runAction(
+                  listing.listing_id,
+                  () =>
+                    restoreListing(accessToken, listing.listing_id, reason),
+                  "The listing was restored to public search.",
+                  `Restore listing #${listing.listing_id} to public search?`,
+                )
+              }
+              type="button"
+            >
+              Restore listing
             </button>
           )}
           <button
@@ -363,7 +446,19 @@ export default function AdminModerationDashboardPage({
         <header><div><p className="eyebrow">LISTING DETAILS</p><h2 id="review-dialog-heading">Review this room</h2></div><button className="secondary-button" type="button" onClick={() => setSelectedListingId(null)} aria-label="Close listing review">Close &times;</button></header>
         {notice && <p className="message message-success" role="status">{notice}</p>}
         {errorMessage && <p className="message message-error" role="alert">{errorMessage}</p>}
-        {selectedListing && <ul className="review-dialog-content">{renderListing(selectedListing, selectedListing.status === "active", true)}</ul>}
+        {selectedListing && (
+          <ul className="review-dialog-content">
+            {renderListing(
+              selectedListing,
+              selectedListing.status === "removed"
+                ? "removed"
+                : selectedListing.status === "active"
+                  ? "published"
+                  : "pending",
+              true,
+            )}
+          </ul>
+        )}
       </dialog>
       <aside className="admin-sidebar" aria-label="Admin navigation">
         <a className="admin-brand" href="/" aria-label="Room Rentals home">
@@ -372,9 +467,33 @@ export default function AdminModerationDashboardPage({
         </a>
         <p className="admin-nav-label">WORKSPACE</p>
         <nav className="admin-sidebar-nav">
+          <button
+            className="admin-nav-item"
+            onClick={onOpenAdminHome}
+            type="button"
+          >
+            <span aria-hidden="true">⌂</span>
+            Operations home
+          </button>
+          <button
+            className="admin-nav-item"
+            onClick={onOpenUsers}
+            type="button"
+          >
+            <span aria-hidden="true">♙</span>
+            Users and accounts
+          </button>
           <button className="admin-nav-item active" type="button">
             <span aria-hidden="true">▦</span>
             Listings
+          </button>
+          <button
+            className="admin-nav-item"
+            onClick={onOpenVacancies}
+            type="button"
+          >
+            <span aria-hidden="true">⌂</span>
+            Vacancies
           </button>
           <button
             className="admin-nav-item"
@@ -383,6 +502,30 @@ export default function AdminModerationDashboardPage({
           >
             <span aria-hidden="true">⚑</span>
             Reports
+          </button>
+          <button
+            className="admin-nav-item"
+            onClick={onOpenLeads}
+            type="button"
+          >
+            <span aria-hidden="true">⚑</span>
+            Lead disputes
+          </button>
+          <button
+            className="admin-nav-item"
+            onClick={onOpenTrust}
+            type="button"
+          >
+            <span aria-hidden="true">✓</span>
+            Trust review
+          </button>
+          <button
+            className="admin-nav-item"
+            onClick={onOpenNotifications}
+            type="button"
+          >
+            <span aria-hidden="true">◷</span>
+            Notifications
           </button>
           <a className="admin-nav-item" href="/">
             <span aria-hidden="true">↗</span>
@@ -426,6 +569,13 @@ export default function AdminModerationDashboardPage({
               type="button"
             >
               Open reports
+            </button>
+            <button
+              className="secondary-button"
+              onClick={onOpenTrust}
+              type="button"
+            >
+              Trust queue
             </button>
             <button
               className="admin-topbar-signout"
@@ -494,7 +644,9 @@ export default function AdminModerationDashboardPage({
                 <h2 id="listings-heading">
                   {listingView === "pending"
                     ? "Review queue"
-                    : "Published listings"}
+                    : listingView === "published"
+                      ? "Published listings"
+                      : "Removed listings"}
                 </h2>
               </div>
               <div
@@ -518,6 +670,14 @@ export default function AdminModerationDashboardPage({
                 >
                   Published <span>{publishedListings.length}</span>
                 </button>
+                <button
+                  aria-pressed={listingView === "removed"}
+                  className={listingView === "removed" ? "active" : ""}
+                  onClick={() => setListingView("removed")}
+                  type="button"
+                >
+                  Removed <span>{removedListings.length}</span>
+                </button>
               </div>
             </div>
 
@@ -532,19 +692,21 @@ export default function AdminModerationDashboardPage({
                   ? "No listings match your search."
                   : listingView === "pending"
                     ? "No listings are waiting for review."
-                    : "No published listings are available to hide."}
+                    : listingView === "published"
+                      ? "No published listings are available to hide."
+                      : "No removed listings are available to restore."}
               </p>
             )}
             <ul className="moderation-list">
               {filteredListings.map((listing) =>
-                renderListing(listing, listingView === "published"),
+                renderListing(listing, listingView),
               )}
             </ul>
           </section>
           <p className="admin-moderation-note">
-            Approving publishes a listing when it is available. Rejection
-            returns it to the landlord as a draft. Hiding removes a published
-            listing from public search.
+            Approving publishes a listing when it is available. Corrections
+            return it to draft. Hiding removes a published listing from public
+            search, and restoration is recorded as a new moderation decision.
           </p>
         </div>
       </div>

@@ -8,9 +8,13 @@ from sqlalchemy.orm import sessionmaker
 from app.db.base import Base
 from app.models.area import Area
 from app.models.contact_request import ContactRequest
+from app.models.conversation import Conversation
+from app.models.rental_interest import RentalInterest
 from app.models.report import Report, ReportHistory
 from app.models.listing import Listing
+from app.models.notification_outbox_event import NotificationOutboxEvent
 from app.models.user import User
+from app.models.vacancy import Vacancy
 from app.repositories.lead_repository import LeadRepository
 from app.services.lead_service import LeadNotFoundError, LeadService, LeadStateError
 
@@ -132,6 +136,22 @@ class LeadServiceTests(unittest.TestCase):
                 "RENTED",
             ],
         )
+        viewing_events = (
+            self.db.query(NotificationOutboxEvent)
+            .filter(
+                NotificationOutboxEvent.event_type == "viewing_updated",
+            )
+            .all()
+        )
+        self.assertEqual(len(viewing_events), 2)
+        self.assertEqual(
+            {event.lead_history_id for event in viewing_events},
+            {
+                entry.history_id
+                for entry in result.history
+                if entry.to_stage in {"VIEWING_SCHEDULED", "VIEWING_COMPLETED"}
+            },
+        )
         with self.assertRaises(LeadStateError):
             self.service.update_for_landlord(
                 self.lead.lead_id,
@@ -229,7 +249,11 @@ class LeadServiceTests(unittest.TestCase):
         )
         report = self.add_dispute_report()
         self.lead.billing_eligible = True
-        self.service.prepare_report_dispute(self.lead)
+        self.service.prepare_report_dispute(
+            self.lead,
+            report_id=report.report_id,
+            actor_user_id=7,
+        )
         self.db.commit()
         stage_history_before_resolution = LeadRepository(self.db).list_history(
             self.lead.lead_id,
@@ -267,6 +291,52 @@ class LeadServiceTests(unittest.TestCase):
             report_history[-1].note,
             "Investigation confirmed the stage.",
         )
+        dispute_history = LeadRepository(self.db).list_dispute_history(
+            self.lead.lead_id,
+        )
+        self.assertEqual(
+            [entry.action for entry in dispute_history],
+            ["opened", "resolved"],
+        )
+
+    def test_dispute_resolution_cannot_mark_lead_rented(self) -> None:
+        report = self.add_dispute_report()
+        self.service.prepare_report_dispute(
+            self.lead,
+            report_id=report.report_id,
+            actor_user_id=7,
+        )
+        self.db.commit()
+
+        with self.assertRaises(LeadStateError):
+            self.service.resolve_dispute(
+                self.lead.lead_id,
+                9,
+                "RENTED",
+                "The tenant reported the lead as rented.",
+            )
+
+        self.assertEqual(self.lead.stage, "NEW")
+        self.assertEqual(self.lead.dispute_status, "open")
+        self.assertEqual(report.status, "under_review")
+
+    def test_legacy_rented_action_cannot_bypass_an_open_vacancy(self) -> None:
+        self.db.add(
+            Vacancy(
+                vacancy_id=21,
+                listing_id=14,
+                availability_date=date(2026, 12, 1),
+                monthly_rent=Decimal("2500.00"),
+                status="open",
+            ),
+        )
+        self.lead.stage = "INTERESTED"
+        self.db.flush()
+
+        with self.assertRaises(LeadStateError):
+            self.service.record_rented(self.lead.lead_id, 8, None)
+
+        self.assertEqual(self.lead.stage, "INTERESTED")
 
     def test_admin_dismissal_preserves_conversion_stage_and_audits_reason(self) -> None:
         self.service.update_for_landlord(
@@ -276,7 +346,11 @@ class LeadServiceTests(unittest.TestCase):
             None,
         )
         report = self.add_dispute_report()
-        self.service.prepare_report_dispute(self.lead)
+        self.service.prepare_report_dispute(
+            self.lead,
+            report_id=report.report_id,
+            actor_user_id=7,
+        )
         self.db.commit()
         history_before = LeadRepository(self.db).list_history(self.lead.lead_id)
 
@@ -304,9 +378,60 @@ class LeadServiceTests(unittest.TestCase):
             "The original record was accurate.",
         )
 
+    def test_closed_report_does_not_hide_open_dispute_from_admin_queue(self) -> None:
+        vacancy = Vacancy(
+            vacancy_id=21,
+            listing_id=14,
+            availability_date=date(2026, 12, 1),
+            monthly_rent=Decimal("2500.00"),
+            status="open",
+        )
+        self.db.add(vacancy)
+        report = self.add_dispute_report()
+        self.service.prepare_report_dispute(
+            self.lead,
+            report_id=report.report_id,
+            actor_user_id=7,
+        )
+        report.status = "resolved"
+        report.closure_reason = "Report investigated independently."
+        report.closed_at = datetime(2026, 11, 1, 10, 0)
+        self.db.commit()
+
+        disputes = self.service.list_open_disputes_for_admin()
+
+        self.assertEqual(len(disputes), 1)
+        self.assertEqual(disputes[0].report_status, "resolved")
+        self.assertEqual(self.lead.dispute_status, "open")
+
+        result = self.service.resolve_dispute(
+            self.lead.lead_id,
+            9,
+            "CONTACTED",
+            "The original enquiry stage was verified.",
+        )
+
+        self.assertEqual(result.dispute_status, "resolved")
+        self.assertEqual(result.stage, "CONTACTED")
+        self.assertEqual(report.status, "resolved")
+        self.assertEqual(
+            LeadRepository(self.db).list_dispute_history(self.lead.lead_id)[-1].reason,
+            "The original enquiry stage was verified.",
+        )
+        self.assertEqual(
+            self.db.get(ContactRequest, 5).status,
+            "pending",
+        )
+        self.assertEqual(self.db.get(Vacancy, 21).status, "open")
+
     def test_open_dispute_disables_billing_and_pauses_landlord_updates(self) -> None:
         self.lead.billing_eligible = True
-        self.service.prepare_report_dispute(self.lead)
+        report = self.add_dispute_report()
+        self.service.prepare_report_dispute(
+            self.lead,
+            report_id=report.report_id,
+            actor_user_id=7,
+        )
         self.db.commit()
 
         self.assertEqual(self.lead.stage, "NEW")

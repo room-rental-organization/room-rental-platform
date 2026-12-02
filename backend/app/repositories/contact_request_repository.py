@@ -1,8 +1,10 @@
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.conversation import Conversation
-from app.models.contact_request import ContactRequest
+from app.models.contact_request import ContactRequest, ContactRequestHistory
 from app.models.listing import Listing
 from app.models.user import User
 
@@ -15,6 +17,64 @@ class ContactRequestRepository:
         self._db.add(contact_request)
         self._db.flush()
         return contact_request
+
+    def add_history(
+        self,
+        request: ContactRequest,
+        *,
+        from_status: str | None,
+        to_status: str,
+        actor_user_id: int | None,
+        reason: str | None = None,
+        changed_at: datetime | None = None,
+    ) -> ContactRequestHistory:
+        history = ContactRequestHistory(
+            request_id=request.request_id,
+            from_status=from_status,
+            to_status=to_status,
+            actor_user_id=actor_user_id,
+            reason=reason,
+            changed_at=changed_at or datetime.now(),
+        )
+        self._db.add(history)
+        self._db.flush()
+        return history
+
+    def list_for_vacancy(
+        self,
+        vacancy_id: int,
+        *,
+        for_update: bool = False,
+    ) -> list[ContactRequest]:
+        statement = (
+            select(ContactRequest)
+            .where(
+                ContactRequest.vacancy_id == vacancy_id,
+                ContactRequest.status.in_(("pending", "approved")),
+            )
+            .order_by(ContactRequest.requested_at, ContactRequest.request_id)
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return list(self._db.scalars(statement).all())
+
+    def get_by_id(self, request_id: int, *, for_update: bool = False) -> ContactRequest | None:
+        statement = select(ContactRequest).where(
+            ContactRequest.request_id == request_id,
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return self._db.scalar(statement)
+
+    def count_unlinked_active_for_listing(self, listing_id: int) -> int:
+        from sqlalchemy import func
+
+        statement = select(func.count(ContactRequest.request_id)).where(
+            ContactRequest.listing_id == listing_id,
+            ContactRequest.vacancy_id.is_(None),
+            ContactRequest.status.in_(("pending", "approved")),
+        )
+        return int(self._db.scalar(statement) or 0)
 
     def get_pending_for_tenant_listing(
         self,

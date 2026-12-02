@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,6 +15,11 @@ from app.services.conversation_service import (
 class ConversationServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
+        monitor_patch = patch(
+            "app.services.abuse_monitoring_service.AbuseMonitoringService.evaluate_event",
+        )
+        monitor_patch.start()
+        self.addCleanup(monitor_patch.stop)
         self.service = ConversationService(self.db)
         self.repository = Mock()
         self.service._conversations = self.repository

@@ -21,6 +21,7 @@ from app.services.contact_request_service import (
     ContactRequestDuplicateError,
     ContactRequestForbiddenError,
     ContactRequestListingUnavailableError,
+    ContactRequestMatchAttributionError,
     ContactRequestNotFoundError,
     ContactRequestStateError,
 )
@@ -78,9 +79,45 @@ class ContactRequestEndpointTests(unittest.TestCase):
                 "listing_id": 14,
                 "status": "pending",
                 "requested_at": "2026-10-30T08:00:00",
+                "vacancy_id": None,
+                "closure_reason": None,
+                "closed_at": None,
             },
         )
         self.service.create_request.assert_called_once_with(6, 14)
+
+    def test_create_contact_request_records_match_attribution(self) -> None:
+        self.service.create_request.return_value = self.make_request()
+
+        response = self.client.post(
+            "/api/v1/listings/14/contact-requests",
+            params={"match_exposure_id": 801},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.service.create_request.assert_called_once_with(
+            6,
+            14,
+            match_exposure_id=801,
+        )
+
+    def test_invalid_match_attribution_is_rejected(self) -> None:
+        self.service.create_request.side_effect = (
+            ContactRequestMatchAttributionError(
+                "The match attribution is invalid for this enquiry.",
+            )
+        )
+
+        response = self.client.post(
+            "/api/v1/listings/14/contact-requests",
+            params={"match_exposure_id": 801},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            "The match attribution is invalid for this enquiry.",
+        )
 
     def test_list_my_contact_requests_uses_authenticated_tenant(self) -> None:
         self.service.list_for_tenant.return_value = [self.make_request()]
@@ -96,6 +133,9 @@ class ContactRequestEndpointTests(unittest.TestCase):
                     "listing_id": 14,
                     "status": "pending",
                     "requested_at": "2026-10-30T08:00:00",
+                    "vacancy_id": None,
+                    "closure_reason": None,
+                    "closed_at": None,
                 },
             ],
         )
@@ -153,6 +193,9 @@ class ContactRequestEndpointTests(unittest.TestCase):
                     "listing_id": 14,
                     "status": "pending",
                     "requested_at": "2026-10-30T08:00:00",
+                    "vacancy_id": None,
+                    "closure_reason": None,
+                    "closed_at": None,
                     "listing_title": "Room listing",
                     "listing_address": "Test address",
                     "tenant_name": "Tenant name",
@@ -207,7 +250,15 @@ class ContactRequestEndpointTests(unittest.TestCase):
 
         self.assertEqual(
             set(response.json()),
-            {"request_id", "listing_id", "status", "requested_at"},
+            {
+                "request_id",
+                "listing_id",
+                "status",
+                "requested_at",
+                "vacancy_id",
+                "closure_reason",
+                "closed_at",
+            },
         )
         self.assertNotIn("tenant_id", response.json())
         self.assertNotIn("email", response.json())

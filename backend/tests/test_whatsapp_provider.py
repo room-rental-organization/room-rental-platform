@@ -1,8 +1,9 @@
 import json
 import unittest
+from io import BytesIO
 from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, patch
-from urllib.error import URLError
 
 from pydantic import SecretStr
 
@@ -80,6 +81,38 @@ class WhatsAppProviderTests(unittest.TestCase):
                 )
 
         self.assertNotIn("+27123456789", str(error.exception))
+
+    def test_only_rate_limit_and_server_responses_are_retryable(self) -> None:
+        for status_code, retryable in (
+            (429, True),
+            (500, True),
+            (503, True),
+            (400, False),
+        ):
+            with self.subTest(status_code=status_code):
+                with (
+                    patch(
+                        "app.services.whatsapp_provider.get_settings",
+                        return_value=self.settings,
+                    ),
+                    patch(
+                        "app.services.whatsapp_provider.urlopen",
+                        side_effect=HTTPError(
+                            "https://provider.invalid",
+                            status_code,
+                            "Provider error",
+                            None,
+                            BytesIO(b""),
+                        ),
+                    ),
+                ):
+                    with self.assertRaises(WhatsAppProviderError) as error:
+                        WhatsAppCloudAPI().send_text(
+                            "+27123456789",
+                            "A message",
+                        )
+
+                self.assertEqual(error.exception.retryable, retryable)
 
 
 if __name__ == "__main__":

@@ -13,12 +13,24 @@ import AppLink from "./components/AppLink";
 import AssistantWidget from "./components/AssistantWidget";
 import DashboardPage, { type DashboardRole } from "./pages/DashboardPage";
 import AdminReportsPage from "./pages/AdminReportsPage";
+import AdminLeadDisputesPage from "./pages/AdminLeadDisputesPage";
+import AdminTrustDashboardPage from "./pages/AdminTrustDashboardPage";
 import AdminModerationDashboardPage from "./pages/AdminModerationDashboardPage";
+import AdminOperationsDashboardPage from "./pages/AdminOperationsDashboardPage";
+import AdminMarketplaceAnalyticsPage from "./pages/AdminMarketplaceAnalyticsPage";
+import AdminUsersPage from "./pages/AdminUsersPage";
+import AdminVacanciesPage from "./pages/AdminVacanciesPage";
+import AdminAuditEventsPage from "./pages/AdminAuditEventsPage";
+import AdminSupportCasesPage from "./pages/AdminSupportCasesPage";
+import AdminAbuseIndicatorsPage from "./pages/AdminAbuseIndicatorsPage";
+import AdminNotificationOperationsPanel from "./components/AdminNotificationOperationsPanel";
 import ConversationsPage from "./pages/ConversationsPage";
 import LandlordDashboardPage from "./pages/LandlordDashboardPage";
+import LandlordTrustPage from "./pages/LandlordTrustPage";
 import ListingDetailsPage from "./pages/ListingDetailsPage";
 import ListingsPage from "./pages/ListingsPage";
 import TenantReportsPage from "./pages/TenantReportsPage";
+import SupportCasesPage from "./pages/SupportCasesPage";
 import "./App.css";
 
 type AuthMode = "login" | "register";
@@ -301,6 +313,13 @@ function App() {
   const listingMatch = pathname.match(/^\/listings\/(\d+)\/?$/);
   if (listingMatch !== null) {
     const listingId = Number(listingMatch[1]);
+    const rawExposureId = new URLSearchParams(
+      window.location.search,
+    ).get("match_exposure_id");
+    const parsedExposureId =
+      rawExposureId !== null && /^\d+$/.test(rawExposureId)
+        ? Number(rawExposureId)
+        : null;
     if (Number.isSafeInteger(listingId) && listingId > 0) {
       return renderWithAssistant(
         <ListingDetailsPage
@@ -311,12 +330,28 @@ function App() {
           isAuthenticated={profile !== null}
           isTenant={profile?.roles.includes("tenant") === true}
           listingId={listingId}
+          matchExposureId={
+            parsedExposureId !== null &&
+            Number.isSafeInteger(parsedExposureId) &&
+            parsedExposureId > 0
+              ? parsedExposureId
+              : null
+          }
           onNavigate={navigate}
           onReportListing={
             profile !== null &&
             accessToken !== null &&
-            profile.roles.includes("tenant")
-              ? (id) => navigate(`/tenant/reports/${id}`)
+            (profile.roles.includes("tenant") ||
+              profile.roles.includes("landlord"))
+              ? (id) => navigate(`/reports/${id}`)
+              : undefined
+          }
+          onReportLandlord={
+            profile !== null &&
+            accessToken !== null &&
+            (profile.roles.includes("tenant") ||
+              profile.roles.includes("landlord"))
+              ? (id) => navigate(`/reports/${id}?target=landlord`)
               : undefined
           }
           onRetrySessionRestore={retrySessionRestore}
@@ -328,41 +363,267 @@ function App() {
   }
 
   const tenantReportMatch = pathname.match(
-    /^\/tenant\/reports(?:\/(\d+))?\/?$/,
+    /^\/(?:tenant\/)?reports(?:\/(\d+))?\/?$/,
   );
+  const reportQuery = new URLSearchParams(window.location.search);
+  const requestedLeadId = Number(reportQuery.get("lead_id"));
+  const initialLeadId =
+    Number.isSafeInteger(requestedLeadId) && requestedLeadId > 0
+      ? requestedLeadId
+      : undefined;
+  const requestedReportTarget = reportQuery.get("target");
+  const initialReportTarget =
+    requestedReportTarget === "landlord"
+      ? "landlord"
+      : requestedReportTarget === "lead" &&
+          profile?.roles.includes("tenant") === true
+        ? "lead"
+        : "listing";
   if (
     tenantReportMatch !== null &&
     profile !== null &&
     accessToken !== null &&
-    profile.roles.includes("tenant")
+    (profile.roles.includes("tenant") || profile.roles.includes("landlord"))
   ) {
     return renderWithAssistant(
       <TenantReportsPage
         accessToken={accessToken}
+        initialLeadId={
+          initialReportTarget === "lead" ? initialLeadId : undefined
+        }
         initialListingId={
           tenantReportMatch[1] === undefined
             ? undefined
             : Number(tenantReportMatch[1])
         }
-        onBackToDashboard={() => navigate("/tenant")}
+        initialTarget={initialReportTarget}
+        onBackToDashboard={() =>
+          navigate(
+            profile.roles.includes("landlord") ? "/landlord" : "/tenant",
+          )
+        }
         profile={profile}
       />,
     );
   }
 
   if (
-    pathname === "/admin/reports" &&
+    pathname === "/support" &&
+    profile !== null &&
+    accessToken !== null &&
+    (profile.roles.includes("tenant") || profile.roles.includes("landlord"))
+  ) {
+    return (
+      <SupportCasesPage
+        accessToken={accessToken}
+        onBack={() =>
+          navigate(
+            profile.roles.includes("landlord") ? "/landlord" : "/tenant",
+          )
+        }
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/support" &&
     profile !== null &&
     accessToken !== null &&
     profile.roles.includes("admin")
   ) {
     return (
-      <AdminReportsPage
+      <AdminSupportCasesPage
+        accessToken={accessToken}
+        onBack={() => navigate("/admin")}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/abuse" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminAbuseIndicatorsPage
+        accessToken={accessToken}
+        onBack={() => navigate("/admin")}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/audit" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminAuditEventsPage
         accessToken={accessToken}
         onBackToDashboard={() => navigate("/admin")}
         onSignOut={handleSignOut}
         profile={profile}
       />
+    );
+  }
+
+  if (
+    pathname === "/admin/users" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminUsersPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate("/admin")}
+        onSignOut={handleSignOut}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/vacancies" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminVacanciesPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate("/admin")}
+        onSignOut={handleSignOut}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/notifications" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <main className="page-shell">
+        <section className="admin-accounts-page">
+          <header className="admin-accounts-header">
+            <div>
+              <p className="eyebrow">ADMIN WORKSPACE · OPERATIONS</p>
+              <h1>Notification operations</h1>
+            </div>
+            <button
+              className="secondary-button"
+              onClick={() => navigate("/admin")}
+              type="button"
+            >
+              Operations home
+            </button>
+          </header>
+          <AdminNotificationOperationsPanel accessToken={accessToken} />
+        </section>
+      </main>
+    );
+  }
+
+  if (
+    pathname === "/admin/analytics" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminMarketplaceAnalyticsPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate("/admin")}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/leads" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminLeadDisputesPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate("/admin")}
+        onSignOut={handleSignOut}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    (pathname === "/admin/reports" || pathname === "/admin/listings") &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return pathname === "/admin/reports" ? (
+      <AdminReportsPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate("/admin")}
+        onOpenLeadDisputes={() => navigate("/admin/leads")}
+        onSignOut={handleSignOut}
+        profile={profile}
+      />
+    ) : (
+      <AdminModerationDashboardPage
+        accessToken={accessToken}
+        onOpenAdminHome={() => navigate("/admin")}
+        onOpenLeads={() => navigate("/admin/leads")}
+        onOpenNotifications={() => navigate("/admin/notifications")}
+        onOpenReports={() => navigate("/admin/reports")}
+        onOpenTrust={() => navigate("/admin/trust")}
+        onOpenUsers={() => navigate("/admin/users")}
+        onOpenVacancies={() => navigate("/admin/vacancies")}
+        onSignOut={handleSignOut}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    pathname === "/admin/trust" &&
+    profile !== null &&
+    accessToken !== null &&
+    profile.roles.includes("admin")
+  ) {
+    return (
+      <AdminTrustDashboardPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate("/admin")}
+        profile={profile}
+      />
+    );
+  }
+
+  if (
+    (pathname === "/landlord/trust" || pathname === "/tenant/trust") &&
+    profile !== null &&
+    accessToken !== null &&
+    (pathname === "/landlord/trust"
+      ? profile.roles.includes("landlord")
+      : profile.roles.includes("tenant"))
+  ) {
+    const workspaceRole = pathname.startsWith("/tenant/") ? "tenant" : "landlord";
+    return renderWithAssistant(
+      <LandlordTrustPage
+        accessToken={accessToken}
+        onBackToDashboard={() => navigate(`/${workspaceRole}`)}
+        profile={profile}
+        workspaceRole={workspaceRole}
+      />,
     );
   }
 
@@ -419,6 +680,9 @@ function App() {
           <LandlordDashboardPage
             accessToken={accessToken}
             onNavigate={navigate}
+            onProfileUpdated={(updatedProfile) =>
+              setProfile(updatedProfile)
+            }
             onSignOut={handleSignOut}
             profile={profile}
           />,
@@ -427,9 +691,9 @@ function App() {
 
       if (dashboardRole === "admin") {
         return (
-          <AdminModerationDashboardPage
+          <AdminOperationsDashboardPage
             accessToken={accessToken}
-            onOpenReports={() => navigate("/admin/reports")}
+            onNavigate={navigate}
             onSignOut={handleSignOut}
             profile={profile}
           />
@@ -441,6 +705,7 @@ function App() {
           accessToken={accessToken}
           onNavigate={navigate}
           onOpenReports={() => navigate("/tenant/reports")}
+          onOpenSupport={() => navigate("/support")}
           onSignOut={handleSignOut}
           profile={profile}
           role={dashboardRole}
@@ -552,6 +817,7 @@ function App() {
                   autoComplete="tel"
                   maxLength={20}
                   onChange={(event) => updateField("phoneNo", event.target.value)}
+                  placeholder="+27 82 123 4567 or 082 123 4567"
                   required
                   type="tel"
                   value={fields.phoneNo}

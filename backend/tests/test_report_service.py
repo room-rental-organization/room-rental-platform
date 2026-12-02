@@ -1,12 +1,12 @@
 import unittest
 from datetime import date, datetime
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.listing import Listing
-from app.models.lead import Lead
+from app.models.lead import Lead, LeadDisputeHistory
 from app.models.report import Report
 from app.schemas.listing import ListingResponse
 from app.schemas.report import ReportCreateRequest
@@ -23,6 +23,11 @@ from app.services.report_service import (
 class ReportServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
+        monitor_patch = patch(
+            "app.services.abuse_monitoring_service.AbuseMonitoringService.evaluate_event",
+        )
+        monitor_patch.start()
+        self.addCleanup(monitor_patch.stop)
         self.service = ReportService(self.db)
         self.reports = Mock()
         self.listings = Mock()
@@ -36,6 +41,12 @@ class ReportServiceTests(unittest.TestCase):
         self.service._public_listings = self.public_listings
         self.reports.has_recent_duplicate.return_value = False
         self.reports.count_submissions_since.return_value = 0
+        actor_role_patch = patch(
+            "app.services.report_service.actor_role_for_user",
+            return_value="tenant",
+        )
+        actor_role_patch.start()
+        self.addCleanup(actor_role_patch.stop)
 
     @staticmethod
     def make_listing(
@@ -75,6 +86,7 @@ class ReportServiceTests(unittest.TestCase):
             admin_id=admin_id,
             reason="scam",
             status=status,
+            priority="normal",
             details="This listing appears suspicious.",
             created_at=datetime(2026, 10, 1),
         )
@@ -173,7 +185,12 @@ class ReportServiceTests(unittest.TestCase):
         self.assertEqual(lead.dispute_status, "open")
         self.assertFalse(lead.billing_eligible)
         self.assertEqual(result.status, "open")
-        self.db.add.assert_not_called()
+        history = next(
+            call.args[0]
+            for call in self.db.add.call_args_list
+            if isinstance(call.args[0], LeadDisputeHistory)
+        )
+        self.assertEqual(history.action, "opened")
         self.db.commit.assert_called_once()
 
     def test_duplicate_open_dispute_is_rejected(self) -> None:
@@ -315,7 +332,7 @@ class ReportServiceTests(unittest.TestCase):
         )
         self.db.commit.assert_called_once()
 
-    def test_resolving_lead_report_closes_dispute_and_requires_reason(self) -> None:
+    def test_resolving_report_does_not_resolve_its_lead_dispute(self) -> None:
         report = self.make_report(
             status="under_review",
             admin_id=11,
@@ -338,8 +355,9 @@ class ReportServiceTests(unittest.TestCase):
 
         self.assertEqual(result.status, "resolved")
         self.assertEqual(lead.stage, "INTERESTED")
-        self.assertEqual(lead.dispute_status, "resolved")
+        self.assertEqual(lead.dispute_status, "open")
         self.assertFalse(lead.billing_eligible)
+        self.assertEqual(result.closure_reason, "Reviewed the record.")
         self.reports.add_history.assert_called_once_with(
             5,
             12,
@@ -348,16 +366,7 @@ class ReportServiceTests(unittest.TestCase):
         )
         self.db.commit.assert_called_once()
 
-        report.status = "under_review"
-        lead.dispute_status = "open"
-        self.db.reset_mock()
-        self.reports.add_history.reset_mock()
-        with self.assertRaises(ReportStateError):
-            self.service.resolve_report(5, 12)
-        self.reports.add_history.assert_not_called()
-        self.db.commit.assert_not_called()
-
-    def test_dismissing_lead_report_closes_dispute_with_audit_reason(self) -> None:
+    def test_dismissing_report_does_not_dismiss_its_lead_dispute(self) -> None:
         report = self.make_report(
             status="under_review",
             admin_id=11,
@@ -382,14 +391,54 @@ class ReportServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(result.status, "dismissed")
-        self.assertEqual(lead.dispute_status, "dismissed")
+        self.assertEqual(lead.dispute_status, "open")
         self.assertEqual(lead.stage, "NEW")
+        self.assertEqual(
+            result.closure_reason,
+            "Investigation found the original record was accurate.",
+        )
         self.reports.add_history.assert_called_once_with(
             5,
             12,
             "dismissed",
             "Investigation found the original record was accurate.",
         )
+
+    def test_priority_and_escalation_decisions_are_audited(self) -> None:
+        report = self.make_report(status="under_review", admin_id=11)
+        self.reports.get_by_id.return_value = report
+
+        updated = self.service.set_priority(
+            5,
+            12,
+            "high",
+            "Potential payment fraud.",
+        )
+        self.assertEqual(updated.priority, "high")
+        self.reports.add_history.assert_called_once_with(
+            5,
+            12,
+            "priority_changed",
+            "normal -> high: Potential payment fraud.",
+        )
+        self.db.commit.assert_called_once()
+
+        self.reports.add_history.reset_mock()
+        self.db.reset_mock()
+        escalated = self.service.escalate_report(
+            5,
+            12,
+            "Several users have reported the same payment request.",
+        )
+        self.assertEqual(escalated.priority, "urgent")
+        self.assertIsNotNone(escalated.escalated_at)
+        self.reports.add_history.assert_called_once_with(
+            5,
+            12,
+            "escalated",
+            "Several users have reported the same payment request.",
+        )
+        self.db.commit.assert_called_once()
 
     def test_only_reports_under_review_can_be_dismissed(self) -> None:
         self.reports.get_by_id.return_value = self.make_report(status="open")
@@ -408,7 +457,7 @@ class ReportServiceTests(unittest.TestCase):
         )
 
         with self.assertRaises(SQLAlchemyError):
-            self.service.resolve_report(5, 12)
+            self.service.resolve_report(5, 12, "Reviewed the report.")
 
         self.db.rollback.assert_called_once()
         self.db.commit.assert_not_called()

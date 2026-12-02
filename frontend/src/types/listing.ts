@@ -8,7 +8,12 @@ export type ListingModerationRecord = {
   moderation_id: number;
   listing_id: number;
   admin_id: number;
-  decision: "approved" | "rejected" | "flagged";
+  decision:
+    | "approved"
+    | "rejected"
+    | "flagged"
+    | "correction_requested"
+    | "restored";
   reason: string | null;
   decided_at: string;
 };
@@ -25,7 +30,9 @@ export type Listing = {
   address: string;
   date_available: string;
   status: string;
+  availability_status?: "available" | "reserved" | "occupied";
   created_at: string;
+  updated_at?: string;
   google_place_id?: string | null;
   latitude?: number | null;
   longitude?: number | null;

@@ -20,6 +20,11 @@ from app.services.photo_storage import (
     CloudinaryPhotoStorage,
     PhotoStorageError,
 )
+from app.services.security_audit_service import record_security_audit
+from app.services.trust_verification_service import (
+    TrustVerificationService,
+    VerificationRequiredError,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -86,6 +91,15 @@ class LandlordListingService:
 
         try:
             self._listings.add(listing)
+            record_security_audit(
+                self._db,
+                actor_user_id=landlord_id,
+                actor_role="landlord",
+                action_type="listing.created",
+                resource_type="listing",
+                resource_id=listing.listing_id,
+                monitor_abuse=True,
+            )
         except SQLAlchemyError:
             self._db.rollback()
             raise
@@ -119,6 +133,16 @@ class LandlordListingService:
         if listing.status in {self.PENDING_STATUS, self.ACTIVE_STATUS}:
             listing.status = self.DRAFT_STATUS
 
+        record_security_audit(
+            self._db,
+            actor_user_id=landlord_id,
+            actor_role="landlord",
+            action_type="listing.updated",
+            resource_type="listing",
+            resource_id=listing.listing_id,
+            reason="Listing information changed.",
+            monitor_abuse=True,
+        )
         self._commit()
         return LandlordListingResponse.model_validate(listing)
 
@@ -134,6 +158,12 @@ class LandlordListingService:
             raise ListingStateError(
                 "Only draft listings can be submitted for review.",
             )
+        try:
+            TrustVerificationService(
+                self._db,
+            ).require_landlord_listing_verification(landlord_id, listing_id)
+        except VerificationRequiredError as exc:
+            raise ListingStateError(str(exc)) from exc
 
         listing.status = self.PENDING_STATUS
         self._commit()

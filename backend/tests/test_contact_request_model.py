@@ -12,13 +12,17 @@ class ContactRequestModelTests(unittest.TestCase):
             {
                 "request_id",
                 "listing_id",
+                "vacancy_id",
                 "tenant_id",
+                "match_exposure_id",
                 "status",
                 "requested_at",
+                "closure_reason",
+                "closed_at",
             },
         )
 
-    def test_foreign_keys_reference_listing_and_tenant(self) -> None:
+    def test_foreign_keys_reference_listing_tenant_and_vacancy(self) -> None:
         foreign_keys = {
             foreign_key.target_fullname
             for column in ContactRequest.__table__.columns
@@ -27,7 +31,13 @@ class ContactRequestModelTests(unittest.TestCase):
 
         self.assertEqual(
             foreign_keys,
-            {"listings.listing_id", "users.user_id"},
+            {
+                "listings.listing_id",
+                "users.user_id",
+                "vacancies.vacancy_id",
+                "vacancies.listing_id",
+                "vacancy_match_exposures.exposure_id",
+            },
         )
 
     def test_status_defaults_to_pending_and_has_known_values(self) -> None:
@@ -38,10 +48,11 @@ class ContactRequestModelTests(unittest.TestCase):
             constraint
             for constraint in ContactRequest.__table__.constraints
             if isinstance(constraint, CheckConstraint)
+            and constraint.name == "contact_requests_status_check"
         )
         self.assertEqual(
             str(status_constraint.sqltext),
-            "status IN ('pending', 'approved', 'rejected', 'cancelled')",
+            "status IN ('pending', 'approved', 'rejected', 'cancelled', 'closed')",
         )
 
 

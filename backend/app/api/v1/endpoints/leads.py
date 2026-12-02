@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import require_role
+from app.api.dependencies import require_admin_permission, require_role
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.lead import (
@@ -34,7 +34,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["lead conversion"])
 landlord_dependency = require_role("landlord")
 tenant_dependency = require_role("tenant")
-admin_dependency = require_role("admin")
+admin_disputes_read_dependency = require_admin_permission("disputes.read")
+admin_disputes_resolve_dependency = require_admin_permission(
+    "disputes.resolve",
+)
 
 
 def get_lead_service(
@@ -200,7 +203,7 @@ def get_my_lead_enquiry(
 @router.get(
     "/admin/leads",
     response_model=list[LandlordLeadResponse],
-    dependencies=[Depends(admin_dependency)],
+    dependencies=[Depends(admin_disputes_read_dependency)],
 )
 def list_admin_leads(
     stage: Annotated[LeadStage | None, Query()] = None,
@@ -215,7 +218,7 @@ def list_admin_leads(
 @router.get(
     "/admin/lead-disputes",
     response_model=list[AdminLeadDisputeResponse],
-    dependencies=[Depends(admin_dependency)],
+    dependencies=[Depends(admin_disputes_read_dependency)],
 )
 def list_admin_lead_disputes(
     service: LeadService = Depends(get_lead_service),
@@ -229,7 +232,7 @@ def list_admin_lead_disputes(
 @router.get(
     "/admin/leads/{lead_id}",
     response_model=AdminLeadDetailResponse,
-    dependencies=[Depends(admin_dependency)],
+    dependencies=[Depends(admin_disputes_read_dependency)],
 )
 def get_admin_lead(
     lead_id: Annotated[int, Path(gt=0)],
@@ -248,7 +251,7 @@ def get_admin_lead(
 def resolve_admin_lead(
     request: LeadResolutionRequest,
     lead_id: Annotated[int, Path(gt=0)],
-    current_admin: User = Depends(admin_dependency),
+    current_admin: User = Depends(admin_disputes_resolve_dependency),
     service: LeadService = Depends(get_lead_service),
 ) -> AdminLeadDetailResponse:
     try:
@@ -269,7 +272,7 @@ def resolve_admin_lead(
 def dismiss_admin_lead_dispute(
     request: LeadDismissRequest,
     lead_id: Annotated[int, Path(gt=0)],
-    current_admin: User = Depends(admin_dependency),
+    current_admin: User = Depends(admin_disputes_resolve_dependency),
     service: LeadService = Depends(get_lead_service),
 ) -> AdminLeadDetailResponse:
     try:

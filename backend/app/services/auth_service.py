@@ -2,10 +2,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password, verify_password
+from app.models.tenant_rental_profile import TenantRentalProfile
 from app.models.user import User
 from app.repositories.role_repository import RoleRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import LoginRequest, RegisterRequest
+from app.services.security_audit_service import record_security_audit
 
 
 class AccountAlreadyExistsError(Exception):
@@ -54,6 +56,21 @@ class AuthService:
         try:
             self._users.add(user)
             self._roles.assign_to_user(user.user_id, selected_role.role_id)
+            if request.role == "tenant":
+                self._db.add(
+                    TenantRentalProfile(
+                        tenant_id=user.user_id,
+                        participation_status="inactive",
+                    ),
+                )
+            record_security_audit(
+                self._db,
+                actor_user_id=user.user_id,
+                actor_role=request.role,
+                action_type="account.registered",
+                resource_type="user",
+                resource_id=user.user_id,
+            )
             self._db.commit()
         except IntegrityError as exc:
             self._db.rollback()
@@ -76,13 +93,29 @@ class AuthService:
     def authenticate(self, request: LoginRequest) -> User | None:
         email = str(request.email).casefold()
         user = self._users.get_by_email(email)
-        if user is None or user.password_hash is None:
+        if user is None:
             return None
 
-        if not verify_password(
+        if user.password_hash is None or not verify_password(
             request.password.get_secret_value(),
             user.password_hash,
         ):
+            try:
+                record_security_audit(
+                    self._db,
+                    actor_user_id=None,
+                    actor_role="anonymous",
+                    action_type="auth.login_failed",
+                    resource_type="user",
+                    resource_id=user.user_id,
+                    outcome="failed",
+                    reason="Authentication failed.",
+                    monitor_abuse=True,
+                )
+                self._db.commit()
+            except SQLAlchemyError:
+                self._db.rollback()
+                raise
             return None
 
         return user

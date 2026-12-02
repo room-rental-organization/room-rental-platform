@@ -1,0 +1,112 @@
+.landlord-analytics {
+  display: grid;
+  gap: 1.25rem;
+  margin-top: 1.5rem;
+}
+
+.landlord-analytics-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+}
+
+.landlord-analytics-heading h2 {
+  margin: 0.2rem 0 0;
+}
+
+.landlord-analytics-heading p:last-child,
+.landlord-analytics-note,
+.landlord-analytics-scope {
+  color: var(--muted, #52616b);
+  line-height: 1.5;
+}
+
+.landlord-analytics-filters {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.landlord-analytics-filters label {
+  display: grid;
+  font-size: 0.85rem;
+  font-weight: 600;
+  gap: 0.35rem;
+}
+
+.landlord-analytics-filters input,
+.landlord-analytics-filters select {
+  min-height: 2.6rem;
+  min-width: 9rem;
+}
+
+.landlord-analytics-scope {
+  margin: 0;
+}
+
+.landlord-analytics-metrics {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+}
+
+.landlord-analytics-metric {
+  background: var(--surface-subtle, #f3f6f7);
+  border: 1px solid var(--border, #dce4e7);
+  border-radius: 0.75rem;
+  display: grid;
+  gap: 0.5rem;
+  min-height: 5.2rem;
+  padding: 0.9rem;
+}
+
+.landlord-analytics-metric span {
+  color: var(--muted, #52616b);
+  font-size: 0.8rem;
+}
+
+.landlord-analytics-metric strong {
+  font-size: 1.25rem;
+}
+
+.landlord-analytics-table-wrap {
+  overflow-x: auto;
+  width: 100%;
+}
+
+.landlord-analytics-table {
+  border-collapse: collapse;
+  min-width: 48rem;
+  width: 100%;
+}
+
+.landlord-analytics-table th,
+.landlord-analytics-table td {
+  border-bottom: 1px solid var(--border, #dce4e7);
+  padding: 0.7rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.landlord-analytics-table thead th {
+  color: var(--muted, #52616b);
+  font-size: 0.8rem;
+}
+
+.landlord-analytics-note {
+  font-size: 0.85rem;
+  margin: 0;
+}
+
+@media (max-width: 680px) {
+  .landlord-analytics-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .landlord-analytics-filters > * {
+    flex: 1 1 10rem;
+  }
+}

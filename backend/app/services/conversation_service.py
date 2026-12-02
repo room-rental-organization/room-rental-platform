@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.whatsapp_privacy import contains_phone_number
 from app.models.conversation import Conversation, Message
 from app.repositories.conversation_repository import ConversationRepository
+from app.services.security_audit_service import record_security_audit
 
 
 class ConversationNotFoundError(Exception):
@@ -43,6 +44,22 @@ class ConversationService:
         if not normalized_content or len(normalized_content) > 4000:
             raise ValueError("Message content must be between 1 and 4000 characters.")
         if contains_phone_number(normalized_content):
+            try:
+                record_security_audit(
+                    self._db,
+                    actor_user_id=sender_id,
+                    actor_role="user",
+                    action_type="conversation.contact_share_blocked",
+                    resource_type="conversation",
+                    resource_id=conversation_id,
+                    outcome="denied",
+                    reason="A message was blocked by the contact privacy rule.",
+                    monitor_abuse=True,
+                )
+                self._db.commit()
+            except SQLAlchemyError:
+                self._db.rollback()
+                raise
             raise ValueError("Phone numbers cannot be shared in messages.")
 
         message = Message(

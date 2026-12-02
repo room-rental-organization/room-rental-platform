@@ -7,7 +7,9 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_current_user
 from app.api.v1.endpoints.reporting import (
-    admin_dependency,
+    admin_manage_dependency,
+    admin_read_dependency,
+    admin_resolve_dependency,
     get_report_service,
     router,
     tenant_dependency,
@@ -31,7 +33,9 @@ class ReportingEndpointTests(unittest.TestCase):
         self.tenant = User(user_id=7)
         self.admin = User(user_id=4)
         self.app.dependency_overrides[tenant_dependency] = lambda: self.tenant
-        self.app.dependency_overrides[admin_dependency] = lambda: self.admin
+        self.app.dependency_overrides[admin_read_dependency] = lambda: self.admin
+        self.app.dependency_overrides[admin_manage_dependency] = lambda: self.admin
+        self.app.dependency_overrides[admin_resolve_dependency] = lambda: self.admin
         self.service = Mock()
         self.app.dependency_overrides[get_report_service] = lambda: self.service
         self.client = TestClient(self.app)
@@ -141,7 +145,34 @@ class ReportingEndpointTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.service.list_for_admin.assert_called_once_with("open")
+        self.service.list_for_admin.assert_called_once_with(
+            "open",
+            None,
+            None,
+            None,
+        )
+
+    def test_admin_can_filter_report_queue_by_category_priority_and_query(
+        self,
+    ) -> None:
+        self.service.list_for_admin.return_value = [self.report_payload()]
+
+        response = self.client.get(
+            "/api/v1/admin/reports",
+            params={
+                "reason": "scam",
+                "priority": "urgent",
+                "query": "suspicious",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.service.list_for_admin.assert_called_once_with(
+            None,
+            "scam",
+            "urgent",
+            "suspicious",
+        )
 
     def test_admin_can_assign_report_to_themselves(self) -> None:
         self.service.assign_to_self.return_value = self.report_payload(
@@ -177,11 +208,58 @@ class ReportingEndpointTests(unittest.TestCase):
 
         response = self.client.post(
             "/api/v1/admin/reports/5/dismiss",
-            json={},
+            json={"note": "The report did not violate platform policy."},
         )
 
         self.assertEqual(response.status_code, 200)
-        self.service.dismiss_report.assert_called_once_with(5, 4, None)
+        self.service.dismiss_report.assert_called_once_with(
+            5,
+            4,
+            "The report did not violate platform policy.",
+        )
+
+    def test_suspicious_payment_request_is_a_supported_report_reason(self) -> None:
+        payload = self.report_payload()
+        payload["reason"] = "suspicious_payment_request"
+        self.service.submit_report.return_value = payload
+
+        response = self.client.post(
+            "/api/v1/reports",
+            json={
+                "target": "listing",
+                "listing_id": 12,
+                "reason": "suspicious_payment_request",
+                "details": "The landlord requested payment before a viewing.",
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["reason"], "suspicious_payment_request")
+
+    def test_admin_can_change_report_priority_with_reason(self) -> None:
+        self.service.set_priority.return_value = self.report_payload()
+
+        response = self.client.patch(
+            "/api/v1/admin/reports/5/priority",
+            json={"priority": "high", "reason": "Possible payment fraud."},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.service.set_priority.assert_called_once_with(
+            5,
+            4,
+            "high",
+            "Possible payment fraud.",
+        )
+
+    def test_report_closure_requires_a_reason(self) -> None:
+        response = self.client.post(
+            "/api/v1/admin/reports/5/resolve",
+            json={},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.service.resolve_report.assert_not_called()
 
     def test_report_state_error_maps_to_conflict(self) -> None:
         self.service.assign_to_self.side_effect = ReportStateError(
@@ -265,7 +343,7 @@ class ReportingEndpointTests(unittest.TestCase):
         )
 
     def test_admin_route_requires_authentication_and_admin_role(self) -> None:
-        self.app.dependency_overrides.pop(admin_dependency)
+        self.app.dependency_overrides.pop(admin_read_dependency)
         self.app.dependency_overrides[get_current_user] = lambda: User(
             user_id=7,
         )

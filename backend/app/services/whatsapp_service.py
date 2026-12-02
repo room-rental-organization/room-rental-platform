@@ -2,7 +2,7 @@ import hmac
 import logging
 import re
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy import update
@@ -10,6 +10,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.services.security_audit_service import (
+    actor_role_for_user,
+    record_security_audit,
+)
 from app.core.whatsapp_privacy import (
     contains_phone_number,
     decrypt_phone_number,
@@ -22,6 +26,10 @@ from app.models.conversation import (
     Conversation,
     ConversationParticipant,
     Message,
+)
+from app.models.rental_interest_notification import (
+    NotificationDeliveryAttempt,
+    RentalInterestNotification,
 )
 from app.models.whatsapp import WhatsAppContact, WhatsAppMessage
 from app.models.saved_search import SavedSearch
@@ -123,6 +131,7 @@ class WhatsAppService:
             )
         ):
             user.phone_verified_at = None
+            user.phone_verified_expires_at = None
 
         self._db.execute(
             update(SavedSearch)
@@ -180,6 +189,17 @@ class WhatsAppService:
             )
         ):
             user.phone_verified_at = now
+            user.phone_verified_expires_at = now + timedelta(
+                days=get_settings().verification_validity_days,
+            )
+        record_security_audit(
+            self._db,
+            actor_user_id=user_id,
+            actor_role=actor_role_for_user(self._db, user_id),
+            action_type="phone_verification.confirmed",
+            resource_type="user",
+            resource_id=user_id,
+        )
         self._commit()
 
     def unlink(self, user_id: int) -> None:
@@ -190,6 +210,14 @@ class WhatsAppService:
             update(SavedSearch)
             .where(SavedSearch.tenant_id == user_id)
             .values(alerts_enabled=False, alerts_opted_in_at=None),
+        )
+        record_security_audit(
+            self._db,
+            actor_user_id=user_id,
+            actor_role=actor_role_for_user(self._db, user_id),
+            action_type="whatsapp.account_unlinked",
+            resource_type="user",
+            resource_id=user_id,
         )
         self._commit()
 
@@ -298,11 +326,101 @@ class WhatsAppService:
         )
 
     def receive_webhook(self, payload: dict[str, object]) -> None:
+        for event in self._delivery_status_events(payload):
+            self._receive_notification_delivery_status(event)
         for event in self._incoming_events(payload):
             try:
                 self._receive_event(event)
             except WhatsAppProviderError:
                 logger.exception("WhatsApp relay delivery failed")
+
+    def _receive_notification_delivery_status(
+        self,
+        event: dict[str, object],
+    ) -> None:
+        provider_message_id = event.get("id")
+        status_value = event.get("status")
+        timestamp_value = event.get("timestamp")
+        if (
+            not isinstance(provider_message_id, str)
+            or not provider_message_id
+            or not isinstance(status_value, str)
+            or status_value not in {"sent", "delivered", "read", "failed"}
+            or not isinstance(timestamp_value, str)
+            or not timestamp_value.isascii()
+            or not timestamp_value.isdigit()
+        ):
+            return
+        try:
+            provider_status_at = datetime.fromtimestamp(
+                int(timestamp_value),
+                tz=timezone.utc,
+            ).replace(tzinfo=None)
+        except (OverflowError, OSError, ValueError):
+            return
+
+        attempt = self._db.scalar(
+            select(NotificationDeliveryAttempt)
+            .where(
+                NotificationDeliveryAttempt.channel == "whatsapp",
+                NotificationDeliveryAttempt.provider_reference
+                == provider_message_id,
+            )
+            .with_for_update(),
+        )
+        if attempt is None:
+            return
+
+        previous_status = attempt.provider_status
+        if previous_status == "failed" and status_value != "failed":
+            return
+        if previous_status in {"delivered", "read"} and status_value == "failed":
+            return
+        previous_at = attempt.provider_status_at
+        if previous_at is not None and provider_status_at < previous_at:
+            return
+        if (
+            previous_at == provider_status_at
+            and self._provider_status_rank(status_value)
+            <= self._provider_status_rank(previous_status)
+        ):
+            return
+
+        attempt.provider_status = status_value
+        attempt.provider_status_at = provider_status_at
+        if status_value == "failed":
+            attempt.outcome = "failed"
+            attempt.error_details = (
+                "WhatsApp provider reported delivery failure."
+            )
+            notification = self._db.get(
+                RentalInterestNotification,
+                attempt.notification_id,
+            )
+            if (
+                notification is not None
+                and attempt.attempt_number == notification.whatsapp_attempts
+            ):
+                notification.whatsapp_delivery_status = "failed"
+                notification.whatsapp_next_attempt_at = None
+                notification.last_error = (
+                    "WhatsApp provider reported delivery failure."
+                )
+                notification.status = (
+                    "sent" if notification.in_app_visible else "failed"
+                )
+        self._commit()
+
+    @staticmethod
+    def _provider_status_rank(status_value: str | None) -> int:
+        return {
+            None: -1,
+            "pending": 0,
+            "sent": 1,
+            "delivered": 2,
+            "read": 3,
+            "failed": 4,
+        }.get(status_value, -1)
 
     def _receive_event(self, event: dict[str, object]) -> None:
         provider_message_id = event.get("id")
@@ -663,6 +781,33 @@ class WhatsAppService:
                 if isinstance(messages, list):
                     events.extend(
                         item for item in messages if isinstance(item, dict)
+                    )
+        return events
+
+    @staticmethod
+    def _delivery_status_events(
+        payload: dict[str, object],
+    ) -> list[dict[str, object]]:
+        events: list[dict[str, object]] = []
+        entries = payload.get("entry")
+        if not isinstance(entries, list):
+            return events
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            changes = entry.get("changes")
+            if not isinstance(changes, list):
+                continue
+            for change in changes:
+                if not isinstance(change, dict):
+                    continue
+                value = change.get("value")
+                if not isinstance(value, dict):
+                    continue
+                statuses = value.get("statuses")
+                if isinstance(statuses, list):
+                    events.extend(
+                        item for item in statuses if isinstance(item, dict)
                     )
         return events
 

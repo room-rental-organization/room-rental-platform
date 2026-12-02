@@ -1,5 +1,3 @@
-import logging
-
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -8,10 +6,12 @@ from app.models.listing import Listing
 from app.models.listing_moderation import ListingModeration
 from app.repositories.listing_repository import ListingRepository
 from app.schemas.listing import ListingResponse
+from app.services.security_audit_service import record_security_audit
 from app.services.saved_search_alert_service import SavedSearchAlertService
-
-
-logger = logging.getLogger(__name__)
+from app.services.trust_verification_service import (
+    TrustVerificationService,
+    VerificationRequiredError,
+)
 
 
 class ModerationListingNotFoundError(Exception):
@@ -34,6 +34,8 @@ class ListingModerationService:
     REMOVED_STATUS = "removed"
     REJECTED_DECISION = "rejected"
     FLAGGED_DECISION = "flagged"
+    CORRECTION_REQUESTED_DECISION = "correction_requested"
+    RESTORED_DECISION = "restored"
 
     def __init__(self, db: Session) -> None:
         self._db = db
@@ -55,7 +57,14 @@ class ListingModerationService:
         return [
             ListingResponse.model_validate(listing)
             for listing in candidates
-            if latest_decisions.get(listing.listing_id) == self.APPROVED_DECISION
+            if latest_decisions.get(listing.listing_id)
+            in {self.APPROVED_DECISION, self.RESTORED_DECISION}
+        ]
+
+    def list_removed_listings(self) -> list[ListingResponse]:
+        return [
+            ListingResponse.model_validate(listing)
+            for listing in self._listings.list_removed_listings()
         ]
 
     def get_moderation_history(
@@ -73,6 +82,15 @@ class ListingModerationService:
     ) -> ListingResponse:
         listing = self._get_listing(listing_id)
         self._require_status(listing, self.PENDING_STATUS)
+        try:
+            TrustVerificationService(
+                self._db,
+            ).require_landlord_listing_verification(
+                listing.landlord_id,
+                listing_id,
+            )
+        except VerificationRequiredError as exc:
+            raise ModerationStateError(str(exc)) from exc
         self._record_decision(
             listing,
             admin_id,
@@ -80,13 +98,6 @@ class ListingModerationService:
             self._optional_reason(reason),
             self.ACTIVE_STATUS,
         )
-        try:
-            self._search_alerts.notify_for_approved_listing(listing)
-        except (RuntimeError, SQLAlchemyError):
-            logger.exception(
-                "Listing %s was approved but search alerts could not be sent",
-                listing.listing_id,
-            )
         return ListingResponse.model_validate(listing)
 
     def reject_listing(
@@ -123,6 +134,71 @@ class ListingModerationService:
         )
         return ListingResponse.model_validate(listing)
 
+    def request_corrections(
+        self,
+        listing_id: int,
+        admin_id: int,
+        reason: str,
+    ) -> ListingResponse:
+        listing = self._get_listing(listing_id)
+        if listing.status not in {self.PENDING_STATUS, self.ACTIVE_STATUS}:
+            raise ModerationStateError(
+                "Only pending or active listings can be returned for corrections.",
+            )
+        self._record_decision(
+            listing,
+            admin_id,
+            self.CORRECTION_REQUESTED_DECISION,
+            self._required_reason(reason),
+            self.DRAFT_STATUS,
+        )
+        return ListingResponse.model_validate(listing)
+
+    def restore_listing(
+        self,
+        listing_id: int,
+        admin_id: int,
+        reason: str,
+    ) -> ListingResponse:
+        listing = self._get_listing(listing_id)
+        self._require_status(listing, self.REMOVED_STATUS)
+        try:
+            TrustVerificationService(
+                self._db,
+            ).require_landlord_listing_verification(
+                listing.landlord_id,
+                listing_id,
+            )
+        except VerificationRequiredError as exc:
+            raise ModerationStateError(str(exc)) from exc
+        try:
+            moderation = self._listings.add_moderation_decision(
+                listing.listing_id,
+                admin_id,
+                self.RESTORED_DECISION,
+                self._required_reason(reason),
+            )
+            listing.status = self.ACTIVE_STATUS
+            self._search_alerts.notify_for_approved_listing(
+                listing,
+                moderation_id=moderation.moderation_id,
+            )
+            record_security_audit(
+                self._db,
+                actor_user_id=admin_id,
+                actor_role="admin",
+                action_type="listing.restored",
+                resource_type="listing",
+                resource_id=listing.listing_id,
+                reason="Moderation decision is retained in listing history.",
+                monitor_abuse=True,
+            )
+            self._db.commit()
+        except SQLAlchemyError:
+            self._db.rollback()
+            raise
+        return ListingResponse.model_validate(listing)
+
     def _get_listing(self, listing_id: int) -> Listing:
         listing = self._listings.get_by_id(listing_id)
         if listing is None:
@@ -145,16 +221,27 @@ class ListingModerationService:
         new_status: str,
     ) -> None:
         try:
-            self._listings.add_moderation_decision(
+            moderation = self._listings.add_moderation_decision(
                 listing.listing_id,
                 admin_id,
                 decision,
                 reason,
             )
             listing.status = new_status
+            record_security_audit(
+                self._db,
+                actor_user_id=admin_id,
+                actor_role="admin",
+                action_type=f"listing.{decision}",
+                resource_type="listing",
+                resource_id=listing.listing_id,
+                reason="Moderation decision is retained in listing history.",
+                monitor_abuse=True,
+            )
             if decision in {
                 self.APPROVED_DECISION,
                 self.REJECTED_DECISION,
+                self.CORRECTION_REQUESTED_DECISION,
             }:
                 self._assistant.add_listing_moderation_notification(
                     listing.landlord_id,
@@ -162,6 +249,11 @@ class ListingModerationService:
                     listing.title,
                     decision,
                     reason,
+                )
+            if decision == self.APPROVED_DECISION:
+                self._search_alerts.notify_for_approved_listing(
+                    listing,
+                    moderation_id=moderation.moderation_id,
                 )
             self._db.commit()
         except SQLAlchemyError:

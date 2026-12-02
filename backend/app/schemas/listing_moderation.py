@@ -4,7 +4,13 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
-ModerationDecision = Literal["approved", "rejected", "flagged"]
+ModerationDecision = Literal[
+    "approved",
+    "rejected",
+    "flagged",
+    "correction_requested",
+    "restored",
+]
 ModerationReason = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1),

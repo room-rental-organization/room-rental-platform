@@ -95,13 +95,17 @@ export default function ConversationsPage({
         const results = await getMyConversations(accessToken);
         if (active) {
           setConversations(results);
-          setSelectedConversationId((current) =>
-            current !== null &&
+          const requestedConversationId = Number(
+            new URLSearchParams(window.location.search).get(
+              "conversation_id",
+            ),
+          );
+          setSelectedConversationId(
             results.some(
               (conversation) =>
-                conversation.conversation_id === current,
+                conversation.conversation_id === requestedConversationId,
             )
-              ? current
+              ? requestedConversationId
               : (results[0]?.conversation_id ?? null),
           );
         }

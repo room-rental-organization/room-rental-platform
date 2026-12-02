@@ -2,7 +2,7 @@ import unittest
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from sqlalchemy.exc import SQLAlchemyError
 from pydantic import ValidationError
@@ -21,11 +21,17 @@ from app.services.landlord_listing_service import (
     ListingStateError,
 )
 from app.services.photo_storage import StoredPhoto
+from app.services.trust_verification_service import VerificationRequiredError
 
 
 class LandlordListingServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
+        monitor_patch = patch(
+            "app.services.abuse_monitoring_service.AbuseMonitoringService.evaluate_event",
+        )
+        monitor_patch.start()
+        self.addCleanup(monitor_patch.stop)
         self.listings = Mock()
         self.areas = Mock()
         self.amenities = Mock()
@@ -259,10 +265,31 @@ class LandlordListingServiceTests(unittest.TestCase):
         listing = self.make_listing()
         self.listings.get_owned.return_value = listing
 
-        result = self.service.submit_listing(8, 12)
+        with patch(
+            "app.services.landlord_listing_service.TrustVerificationService",
+        ) as verification_service:
+            result = self.service.submit_listing(8, 12)
 
         self.assertEqual(result.status, "pending")
+        verification_service.return_value.require_landlord_listing_verification.assert_called_once_with(
+            8,
+            12,
+        )
         self.db.commit.assert_called_once()
+
+    def test_submit_requires_landlord_and_property_verification(self) -> None:
+        self.listings.get_owned.return_value = self.make_listing()
+        with patch(
+            "app.services.landlord_listing_service.TrustVerificationService",
+        ) as verification_service:
+            verification_service.return_value.require_landlord_listing_verification.side_effect = (
+                VerificationRequiredError("Property verification is required.")
+            )
+
+            with self.assertRaises(ListingStateError):
+                self.service.submit_listing(8, 12)
+
+        self.db.commit.assert_not_called()
 
     def test_submit_is_idempotent_for_pending_listing(self) -> None:
         self.listings.get_owned.return_value = self.make_listing(

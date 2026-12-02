@@ -4,11 +4,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.lead import Lead
+from app.models.report import Report
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.report_repository import ReportRepository
+from app.repositories.vacancy_repository import VacancyRepository
 from app.schemas.lead import (
     AdminLeadDisputeResponse,
     AdminLeadDetailResponse,
+    LeadDisputeHistoryResponse,
     LandlordLeadDetailResponse,
     LandlordLeadResponse,
     LeadConversionSummary,
@@ -19,6 +22,10 @@ from app.schemas.lead import (
     TenantLeadStageHistoryResponse,
 )
 from app.schemas.report import ReportHistoryResponse
+from app.services.notification_outbox_service import (
+    NotificationOutboxService,
+)
+from app.services.security_audit_service import record_security_audit
 
 
 class LeadError(Exception):
@@ -55,6 +62,8 @@ class LeadService:
         self._db = db
         self._leads = LeadRepository(db)
         self._reports = ReportRepository(db)
+        self._vacancies = VacancyRepository(db)
+        self._notification_outbox = NotificationOutboxService(db)
 
     def list_for_landlord(self, landlord_id: int) -> list[LandlordLeadResponse]:
         return [
@@ -161,6 +170,10 @@ class LeadService:
                         ReportHistoryResponse.model_validate(item)
                         for item in self._reports.list_history(report.report_id)
                     ],
+                    dispute_history=[
+                        LeadDisputeHistoryResponse.model_validate(item)
+                        for item in self._leads.list_dispute_history(lead.lead_id)
+                    ],
                 ),
             )
         return responses
@@ -214,6 +227,15 @@ class LeadService:
         note: str | None,
     ) -> LandlordLeadDetailResponse:
         lead = self._get_for_landlord_update(lead_id, landlord_id)
+        if lead.vacancy_id is not None:
+            raise LeadStateError(
+                "Use the vacancy completion workflow to record occupancy for a vacancy-linked lead.",
+            )
+        if self._vacancies.get_active_for_listing(lead.listing_id) is not None:
+            raise LeadStateError(
+                "This room has an active vacancy, but this lead is not linked to it. "
+                "Associate the lead with the correct vacancy before completing the rental.",
+            )
         if self.RENTED not in self.LANDLORD_TRANSITIONS.get(lead.stage, set()):
             raise LeadStateError(
                 "Only an interested lead can be marked as rented.",
@@ -258,12 +280,18 @@ class LeadService:
         normalized_note = note.strip()
         if normalized_note == "":
             raise LeadStateError("A resolution reason is required.")
-        report = self._reports.get_active_lead_dispute(
+        report = self._reports.get_latest_lead_dispute(
             lead_id,
             for_update=True,
         )
-        if report is None:
-            raise LeadStateError("The active dispute report could not be found.")
+        if stage == self.RENTED and lead.stage != self.RENTED:
+            raise LeadStateError(
+                "Use the vacancy completion workflow to record a lead as rented.",
+            )
+        if lead.stage == self.RENTED and stage != self.RENTED:
+            raise LeadStateError(
+                "A rented lead cannot be changed outside vacancy management.",
+            )
         if stage != lead.stage:
             self._transition(
                 lead,
@@ -276,15 +304,28 @@ class LeadService:
             )
         lead.dispute_status = "resolved"
         lead.updated_at = self._now()
-        if report.admin_id is None:
-            report.admin_id = admin_id
-            self._reports.add_history(report.report_id, admin_id, "assigned")
-        report.status = "resolved"
-        self._reports.add_history(
-            report.report_id,
+        self._leads.add_dispute_history(
+            lead_id=lead.lead_id,
+            report_id=report.report_id if report is not None else None,
+            actor_user_id=admin_id,
+            action="resolved",
+            reason=normalized_note,
+        )
+        self._close_active_dispute_report(
+            report,
             admin_id,
             "resolved",
             normalized_note,
+        )
+        record_security_audit(
+            self._db,
+            actor_user_id=admin_id,
+            actor_role="admin",
+            action_type="lead_dispute.resolved",
+            resource_type="lead",
+            resource_id=lead_id,
+            reason="Dispute decision is retained in lead history.",
+            monitor_abuse=True,
         )
         self._commit()
         return self._admin_detail(lead)
@@ -303,24 +344,35 @@ class LeadService:
         normalized_reason = reason.strip()
         if normalized_reason == "":
             raise LeadStateError("A dismissal reason is required.")
-        report = self._reports.get_active_lead_dispute(
+        report = self._reports.get_latest_lead_dispute(
             lead_id,
             for_update=True,
         )
-        if report is None:
-            raise LeadStateError("The active dispute report could not be found.")
 
         lead.dispute_status = "dismissed"
         lead.updated_at = self._now()
-        if report.admin_id is None:
-            report.admin_id = admin_id
-            self._reports.add_history(report.report_id, admin_id, "assigned")
-        report.status = "dismissed"
-        self._reports.add_history(
-            report.report_id,
+        self._leads.add_dispute_history(
+            lead_id=lead.lead_id,
+            report_id=report.report_id if report is not None else None,
+            actor_user_id=admin_id,
+            action="dismissed",
+            reason=normalized_reason,
+        )
+        self._close_active_dispute_report(
+            report,
             admin_id,
             "dismissed",
             normalized_reason,
+        )
+        record_security_audit(
+            self._db,
+            actor_user_id=admin_id,
+            actor_role="admin",
+            action_type="lead_dispute.dismissed",
+            resource_type="lead",
+            resource_id=lead_id,
+            reason="Dispute decision is retained in lead history.",
+            monitor_abuse=True,
         )
         self._commit()
         return self._admin_detail(lead)
@@ -328,12 +380,44 @@ class LeadService:
     def prepare_report_dispute(
         self,
         lead: Lead,
+        *,
+        report_id: int,
+        actor_user_id: int,
     ) -> None:
         if lead.dispute_status == "open":
             raise LeadStateError("This lead is already under dispute review.")
         lead.dispute_status = "open"
         lead.billing_eligible = False
         lead.updated_at = self._now()
+        self._leads.add_dispute_history(
+            lead_id=lead.lead_id,
+            report_id=report_id,
+            actor_user_id=actor_user_id,
+            action="opened",
+        )
+
+    def _close_active_dispute_report(
+        self,
+        report: Report | None,
+        admin_id: int,
+        status: str,
+        reason: str,
+    ) -> None:
+        if report is None or report.status not in {"open", "under_review"}:
+            return
+        if report.admin_id is None:
+            report.admin_id = admin_id
+            report.assigned_at = self._now()
+            self._reports.add_history(report.report_id, admin_id, "assigned")
+        report.status = status
+        report.closure_reason = reason
+        report.closed_at = self._now()
+        self._reports.add_history(
+            report.report_id,
+            admin_id,
+            status,
+            reason,
+        )
 
     def _get_for_landlord_update(
         self,
@@ -378,7 +462,7 @@ class LeadService:
             lead.unsuccessful_reason = None
 
         try:
-            self._leads.add_history(
+            history = self._leads.add_history(
                 lead_id=lead.lead_id,
                 from_stage=previous_stage,
                 to_stage=stage,
@@ -386,6 +470,20 @@ class LeadService:
                 changed_at=changed_at,
                 note=note,
             )
+            if stage in {
+                self.VIEWING_SCHEDULED,
+                self.VIEWING_COMPLETED,
+            } or (
+                stage == self.UNSUCCESSFUL
+                and previous_stage
+                in {
+                    self.VIEWING_SCHEDULED,
+                    self.VIEWING_COMPLETED,
+                }
+            ):
+                self._notification_outbox.enqueue_viewing_update(
+                    history.history_id,
+                )
         except SQLAlchemyError:
             self._db.rollback()
             raise

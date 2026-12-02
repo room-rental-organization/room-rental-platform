@@ -1,6 +1,14 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Identity, String, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Identity,
+    Index,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,6 +20,7 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("email", name="users_email_key"),
         UniqueConstraint("phone_no", name="users_phone_no_key"),
+        Index("users_created_at_idx", "created_at", "user_id"),
     )
 
     user_id: Mapped[int] = mapped_column(
@@ -31,4 +40,13 @@ class User(Base):
     )
     phone_verified_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True),
+    )
+    phone_verified_expires_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
+    )
+    is_suspended: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
     )

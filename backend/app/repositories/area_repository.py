@@ -12,6 +12,16 @@ class AreaRepository:
     def get_by_id(self, area_id: int) -> Area | None:
         return self._db.get(Area, area_id)
 
+    def list_by_ids(self, area_ids: list[int]) -> list[Area]:
+        if not area_ids:
+            return []
+        statement = (
+            select(Area)
+            .where(Area.area_id.in_(area_ids))
+            .order_by(Area.name, Area.area_id)
+        )
+        return list(self._db.scalars(statement).all())
+
     def get_by_name(self, name: str) -> Area | None:
         statement = select(Area).where(
             func.lower(Area.name) == name.lower(),

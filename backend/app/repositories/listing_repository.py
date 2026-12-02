@@ -64,6 +64,14 @@ class ListingRepository:
         )
         return list(self._db.scalars(statement).all())
 
+    def list_removed_listings(self) -> list[Listing]:
+        statement = (
+            select(Listing)
+            .where(Listing.status == "removed")
+            .order_by(Listing.updated_at.desc(), Listing.listing_id.desc())
+        )
+        return list(self._db.scalars(statement).all())
+
     def list_moderation_history(
         self,
         listing_id: int,
@@ -77,6 +85,21 @@ class ListingRepository:
             )
         )
         return list(self._db.scalars(statement).all())
+
+    def get_latest_moderation_record(
+        self,
+        listing_id: int,
+    ) -> ListingModeration | None:
+        statement = (
+            select(ListingModeration)
+            .where(ListingModeration.listing_id == listing_id)
+            .order_by(
+                ListingModeration.decided_at.desc(),
+                ListingModeration.moderation_id.desc(),
+            )
+            .limit(1)
+        )
+        return self._db.scalar(statement)
 
     def add_moderation_decision(
         self,

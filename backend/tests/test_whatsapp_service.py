@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import unittest
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -33,6 +33,7 @@ def make_settings() -> SimpleNamespace:
         whatsapp_verification_template_name="phone_verify",
         whatsapp_message_template_name="message_notice",
         whatsapp_template_language="en_US",
+        verification_validity_days=365,
     )
 
 
@@ -92,6 +93,137 @@ class WhatsAppServiceTests(unittest.TestCase):
                     "test-verify-token",
                 ),
             )
+
+    def test_delivery_status_webhook_updates_notification_attempt(self) -> None:
+        attempt = SimpleNamespace(
+            notification_id=15,
+            attempt_number=1,
+            provider_status="sent",
+            provider_status_at=None,
+            outcome="success",
+            error_details=None,
+        )
+        self.db.scalar.return_value = attempt
+        self.db.get.return_value = SimpleNamespace(
+            whatsapp_attempts=1,
+            whatsapp_delivery_status="sent",
+            whatsapp_next_attempt_at=None,
+            last_error=None,
+            in_app_visible=True,
+            status="sent",
+        )
+        payload = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "statuses": [
+                                    {
+                                        "id": "wamid.notification",
+                                        "status": "delivered",
+                                        "timestamp": "1796126400",
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+
+        self.service.receive_webhook(payload)
+
+        self.assertEqual(attempt.provider_status, "delivered")
+        self.assertEqual(attempt.provider_status_at, datetime(2026, 12, 1, 12))
+        self.assertEqual(attempt.outcome, "success")
+        self.db.commit.assert_called_once()
+
+    def test_failed_delivery_status_is_idempotent_and_preserves_in_app_success(
+        self,
+    ) -> None:
+        attempt = SimpleNamespace(
+            notification_id=15,
+            attempt_number=1,
+            provider_status="sent",
+            provider_status_at=None,
+            outcome="success",
+            error_details=None,
+        )
+        notification = SimpleNamespace(
+            whatsapp_attempts=1,
+            whatsapp_delivery_status="sent",
+            whatsapp_next_attempt_at=None,
+            last_error=None,
+            in_app_visible=True,
+            status="sent",
+        )
+        self.db.scalar.side_effect = [attempt, attempt]
+        self.db.get.return_value = notification
+        failed_status = {
+            "id": "wamid.notification",
+            "status": "failed",
+            "timestamp": "1796126400",
+            "errors": [{"title": "Private provider detail"}],
+        }
+        payload = {
+            "entry": [
+                {
+                    "changes": [
+                        {"value": {"statuses": [failed_status]}},
+                    ],
+                },
+            ],
+        }
+
+        self.service.receive_webhook(payload)
+        self.service.receive_webhook(payload)
+
+        self.assertEqual(attempt.provider_status, "failed")
+        self.assertEqual(attempt.outcome, "failed")
+        self.assertEqual(
+            attempt.error_details,
+            "WhatsApp provider reported delivery failure.",
+        )
+        self.assertEqual(notification.whatsapp_delivery_status, "failed")
+        self.assertEqual(notification.status, "sent")
+        self.assertNotIn("Private provider detail", attempt.error_details)
+        self.db.commit.assert_called_once()
+
+    def test_out_of_order_delivery_receipt_does_not_regress_status(self) -> None:
+        attempt = SimpleNamespace(
+            notification_id=15,
+            attempt_number=1,
+            provider_status="delivered",
+            provider_status_at=datetime(2026, 12, 1, 12),
+            outcome="success",
+            error_details=None,
+        )
+        self.db.scalar.return_value = attempt
+        payload = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "statuses": [
+                                    {
+                                        "id": "wamid.notification",
+                                        "status": "sent",
+                                        "timestamp": "1796126300",
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            ],
+        }
+
+        self.service.receive_webhook(payload)
+
+        self.assertEqual(attempt.provider_status, "delivered")
+        self.db.commit.assert_not_called()
 
     def test_reply_context_routes_only_to_recipient_user(self) -> None:
         outbound = WhatsAppMessage(
@@ -291,6 +423,7 @@ class WhatsAppServiceTests(unittest.TestCase):
                     "app.core.whatsapp_privacy.get_settings",
                     return_value=make_settings(),
                 ),
+                patch.object(service, "_now", return_value=now),
             ):
                 service.receive_webhook(payload)
                 service.receive_webhook(payload)
@@ -469,6 +602,10 @@ class WhatsAppServiceTests(unittest.TestCase):
 
             user = db.get(User, 15)
             self.assertIsNotNone(user.phone_verified_at)
+            self.assertEqual(
+                user.phone_verified_expires_at,
+                user.phone_verified_at + timedelta(days=365),
+            )
         finally:
             db.close()
             engine.dispose()

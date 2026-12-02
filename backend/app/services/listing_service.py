@@ -13,6 +13,7 @@ from app.services.google_places import GooglePlaces
 class ListingService:
     PUBLISHED_STATUS = "active"
     APPROVED_DECISION = "approved"
+    PUBLISHED_DECISIONS = frozenset({"approved", "restored"})
 
     def __init__(
         self,
@@ -43,7 +44,8 @@ class ListingService:
         approved_listings = [
             listing
             for listing in candidates
-            if latest_decisions.get(listing.listing_id) == self.APPROVED_DECISION
+            if latest_decisions.get(listing.listing_id)
+            in self.PUBLISHED_DECISIONS
         ]
         if center is not None and radius_km is not None:
             return self._list_within_radius(
@@ -114,7 +116,10 @@ class ListingService:
         latest_decisions = self._repository.get_latest_moderation_decisions(
             [listing.listing_id]
         )
-        if latest_decisions.get(listing.listing_id) != self.APPROVED_DECISION:
+        if (
+            latest_decisions.get(listing.listing_id)
+            not in self.PUBLISHED_DECISIONS
+        ):
             return None
 
         return self._to_public_response(listing)
@@ -130,7 +135,10 @@ class ListingService:
         latest_decisions = self._repository.get_latest_moderation_decisions(
             [listing.listing_id]
         )
-        if latest_decisions.get(listing.listing_id) != self.APPROVED_DECISION:
+        if (
+            latest_decisions.get(listing.listing_id)
+            not in self.PUBLISHED_DECISIONS
+        ):
             return None
 
         if listing.latitude is not None and listing.longitude is not None:
@@ -149,9 +157,19 @@ class ListingService:
 
     @classmethod
     def _is_published(cls, listing: Listing) -> bool:
-        return (
+        listing_is_published = (
             listing.status == cls.PUBLISHED_STATUS
             and listing.availability_status == "available"
+        )
+        if not listing_is_published:
+            return False
+
+        vacancies = getattr(listing, "vacancies", [])
+        if not vacancies:
+            return True
+        return any(
+            getattr(vacancy, "status", None) == "open"
+            for vacancy in vacancies
         )
 
     @staticmethod

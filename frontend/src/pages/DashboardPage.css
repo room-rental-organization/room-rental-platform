@@ -61,6 +61,12 @@
   text-decoration: none;
 }
 
+.tenant-nav-link {
+  align-items: center;
+  display: inline-flex;
+  min-height: 44px;
+}
+
 .tenant-nav-link:hover,
 .tenant-empty-link:hover,
 .tenant-listing-link:hover {
@@ -863,7 +869,15 @@
   }
 
   .tenant-nav {
+    flex-wrap: wrap;
     gap: 12px;
+    justify-content: flex-end;
+  }
+
+  .tenant-topbar {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 14px;
   }
 
   .tenant-nav-link {
@@ -971,4 +985,135 @@
   .tenant-hero-button {
     transition: none;
   }
+}
+
+.tenant-overview-sections {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.tenant-rental-status-summary,
+.tenant-rental-participation {
+  color: #53665b;
+  font-size: 13px;
+  margin: 0 0 14px;
+}
+
+.tenant-rental-status .rental-profile-completeness {
+  margin-bottom: 16px;
+}
+
+.tenant-saved-alerts-note {
+  align-items: center;
+  color: #687970;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 4px 12px;
+  margin: 0 0 16px;
+}
+
+.tenant-leads-intro {
+  color: #6b7b70;
+  font-size: 13px;
+  margin: -5px 0 16px;
+}
+
+.tenant-lead-list {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tenant-lead-card {
+  background: #fbfcfb;
+  border: 1px solid #e6ebe7;
+  border-radius: 11px;
+  padding: 15px;
+}
+
+.tenant-lead-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.tenant-lead-heading h3 {
+  color: #20362b;
+  font-size: 14px;
+  margin: 0 0 5px;
+}
+
+.tenant-lead-heading p,
+.tenant-lead-heading time {
+  color: #75847b;
+  display: block;
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 3px 0;
+}
+
+.tenant-lead-stage {
+  background: #edf5ef;
+  border-radius: 999px;
+  color: #34704d;
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 6px 9px;
+}
+
+.tenant-lead-dispute-status {
+  color: #728178;
+  font-size: 11px;
+  margin: 11px 0 0;
+}
+
+.tenant-lead-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.tenant-history-button {
+  background: transparent;
+  border: 0;
+  color: #28714e;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 8px;
+}
+
+.tenant-lead-history {
+  border-top: 1px solid #e9efeb;
+  margin-top: 12px;
+  padding-top: 10px;
+}
+
+.tenant-lead-history ol {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tenant-lead-history li {
+  color: #506456;
+  display: grid;
+  font-size: 11px;
+  gap: 3px;
+}
+
+.tenant-lead-history time {
+  color: #849188;
+  font-size: 10px;
 }

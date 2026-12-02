@@ -15,6 +15,9 @@ class ContactRequestResponse(BaseModel):
     listing_id: int
     status: str
     requested_at: datetime
+    vacancy_id: int | None = None
+    closure_reason: str | None = None
+    closed_at: datetime | None = None
 
 
 class LandlordContactRequestResponse(ContactRequestResponse):

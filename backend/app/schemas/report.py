@@ -19,9 +19,12 @@ ReportReason = Literal[
     "unauthorized_property",
     "harassment",
     "fake_account",
+    "suspicious_payment_request",
+    "policy_violation",
     "other",
 ]
 ReportStatus = Literal["open", "under_review", "resolved", "dismissed"]
+ReportPriority = Literal["low", "normal", "high", "urgent"]
 ReportTarget = Literal["listing", "landlord", "user", "lead"]
 ReportDetails = Annotated[
     str,
@@ -71,7 +74,12 @@ class ReportCreateRequest(BaseModel):
 
 
 class ReportResolutionRequest(BaseModel):
-    note: ReportNote | None = None
+    note: ReportNote
+
+
+class ReportPriorityRequest(BaseModel):
+    priority: ReportPriority
+    reason: ReportNote
 
 
 class ReportNoteRequest(BaseModel):
@@ -89,8 +97,13 @@ class ReportResponse(BaseModel):
     admin_id: int | None = Field(default=None, gt=0)
     reason: ReportReason
     status: ReportStatus
+    priority: ReportPriority = "normal"
     details: str | None
+    closure_reason: str | None = None
     created_at: datetime
+    assigned_at: datetime | None = None
+    escalated_at: datetime | None = None
+    closed_at: datetime | None = None
 
 
 class ReportHistoryResponse(BaseModel):
@@ -105,6 +118,8 @@ class ReportHistoryResponse(BaseModel):
         "resolved",
         "dismissed",
         "note_added",
+        "priority_changed",
+        "escalated",
     ]
     note: str | None
     created_at: datetime
