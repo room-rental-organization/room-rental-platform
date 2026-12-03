@@ -4,7 +4,7 @@ Never uses DATABASE_URL or the application's .env connection as a fallback.
 """
 
 import os
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
@@ -30,6 +30,9 @@ def seed() -> None:
     import app.main  # Registers the complete model metadata.
     from app.core.security import hash_password
     from app.db.base import Base
+    from app.core.admin_permissions import ADMIN_PERMISSIONS
+    from app.models.admin_permission import AdminPermissionGrant
+    from app.models.trust_verification import TrustVerificationRequest
     from app.models.area import Area
     from app.models.listing import Listing
     from app.models.listing_moderation import ListingModeration
@@ -54,6 +57,8 @@ def seed() -> None:
                 role = Role(name=name)
                 user = User(
                     full_name=f"{name.title()} Example",
+                    phone_verified_at=datetime.now(timezone.utc),
+                    phone_verified_expires_at=datetime.now(timezone.utc) + timedelta(days=365),
                     phone_no=f"+2782000000{index}",
                     email=f"{name}@example.com",
                     password_hash=hash_password("LocalBrowserTest123!"),
@@ -62,6 +67,12 @@ def seed() -> None:
                 db.flush()
                 db.add(UserRole(user_id=user.user_id, role_id=role.role_id))
                 users[name] = user
+            db.add_all(AdminPermissionGrant(user_id=users["admin"].user_id, permission=permission) for permission in ADMIN_PERMISSIONS)
+            db.add(TrustVerificationRequest(user_id=users["tenant"].user_id,
+                verification_type="tenant_identity", status="approved",
+                evidence_statement="Synthetic fixture identity review.",
+                reviewed_at=datetime.now(timezone.utc),
+                expires_at=datetime.now(timezone.utc) + timedelta(days=365)))
             area = Area(name="Browser test suburb")
             db.add(area)
             db.flush()

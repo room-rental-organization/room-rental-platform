@@ -8,7 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.dependencies import get_current_user
 from app.api.v1.endpoints.leads import (
-    admin_dependency,
+    admin_disputes_read_dependency,
+    admin_disputes_resolve_dependency,
     get_lead_service,
     landlord_dependency,
     router,
@@ -35,7 +36,12 @@ class LeadEndpointTests(unittest.TestCase):
             lambda: self.landlord
         )
         self.app.dependency_overrides[tenant_dependency] = lambda: self.tenant
-        self.app.dependency_overrides[admin_dependency] = lambda: self.admin
+        self.app.dependency_overrides[admin_disputes_read_dependency] = (
+            lambda: self.admin
+        )
+        self.app.dependency_overrides[admin_disputes_resolve_dependency] = (
+            lambda: self.admin
+        )
         self.app.dependency_overrides[get_current_user] = lambda: self.user
         self.app.dependency_overrides[get_db] = lambda: self.db
         self.client = TestClient(self.app)
@@ -173,7 +179,7 @@ class LeadEndpointTests(unittest.TestCase):
         )
 
     def test_admin_routes_enforce_admin_role(self) -> None:
-        self.app.dependency_overrides.pop(admin_dependency)
+        self.app.dependency_overrides.pop(admin_disputes_read_dependency)
         self.user = User(user_id=7)
         roles = Mock()
         roles.list_for_user.return_value = [Role(role_id=1, name="tenant")]

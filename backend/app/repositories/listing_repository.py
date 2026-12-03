@@ -1,10 +1,11 @@
 from collections.abc import Sequence
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, lazyload
+from sqlalchemy.orm import Session, lazyload, selectinload
 
 from app.models.listing import Listing, ListingPhoto
 from app.models.listing_moderation import ListingModeration
+from app.models.vacancy import Vacancy
 from app.models.area import Area
 from app.models.amenity import Amenity
 
@@ -46,7 +47,7 @@ class ListingRepository:
         listing.photos.append(ListingPhoto(url=url))
 
     def list_all(self) -> list[Listing]:
-        statement = select(Listing).order_by(
+        statement = select(Listing).options(selectinload(Listing.vacancies)).order_by(
             Listing.created_at.desc(),
             Listing.listing_id.desc(),
         )
@@ -62,7 +63,8 @@ class ListingRepository:
         )
         return select(Listing).where(
             Listing.status == 'active', Listing.availability_status == 'available',
-            latest == 'approved',
+            latest.in_(['approved', 'restored']),
+            (~Listing.vacancies.any()) | Listing.vacancies.any(Vacancy.status == 'open'),
         )
 
     def public_page(self, *, offset=0, limit=8, search='', room_type='',
@@ -126,6 +128,14 @@ class ListingRepository:
         )
         return list(self._db.scalars(statement).all())
 
+    def list_removed_listings(self) -> list[Listing]:
+        statement = (
+            select(Listing)
+            .where(Listing.status == "removed")
+            .order_by(Listing.updated_at.desc(), Listing.listing_id.desc())
+        )
+        return list(self._db.scalars(statement).all())
+
     def list_moderation_history(
         self,
         listing_id: int,
@@ -139,6 +149,21 @@ class ListingRepository:
             )
         )
         return list(self._db.scalars(statement).all())
+
+    def get_latest_moderation_record(
+        self,
+        listing_id: int,
+    ) -> ListingModeration | None:
+        statement = (
+            select(ListingModeration)
+            .where(ListingModeration.listing_id == listing_id)
+            .order_by(
+                ListingModeration.decided_at.desc(),
+                ListingModeration.moderation_id.desc(),
+            )
+            .limit(1)
+        )
+        return self._db.scalar(statement)
 
     def add_moderation_decision(
         self,

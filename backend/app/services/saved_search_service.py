@@ -11,6 +11,9 @@ from app.schemas.saved_search import (
     SavedSearchAlertsUpdateRequest,
     SavedSearchCreateRequest,
 )
+from app.services.notification_preference_service import (
+    add_preference_change,
+)
 
 
 class SavedSearchAmenityNotFoundError(Exception):
@@ -50,6 +53,17 @@ class SavedSearchService:
             saved_search.alerts_opted_in_at = self._now()
         try:
             self._saved_searches.add(saved_search)
+            if saved_search.alerts_enabled:
+                add_preference_change(
+                    self._db,
+                    user_id=tenant_id,
+                    saved_search_id=saved_search.saved_search_id,
+                    event_category="saved_search",
+                    channel="whatsapp",
+                    enabled=True,
+                    consented_at=saved_search.alerts_opted_in_at,
+                    changed_at=saved_search.alerts_opted_in_at,
+                )
             self._db.commit()
         except SQLAlchemyError:
             self._db.rollback()
@@ -91,11 +105,23 @@ class SavedSearchService:
                 "Verify and enable WhatsApp before turning on search alerts.",
             )
 
+        was_enabled = saved_search.alerts_enabled
         saved_search.alerts_enabled = request.alerts_enabled
         saved_search.alerts_opted_in_at = (
             self._now() if request.alerts_enabled else None
         )
         try:
+            if was_enabled != request.alerts_enabled or request.alerts_enabled:
+                add_preference_change(
+                    self._db,
+                    user_id=tenant_id,
+                    saved_search_id=saved_search.saved_search_id,
+                    event_category="saved_search",
+                    channel="whatsapp",
+                    enabled=request.alerts_enabled,
+                    consented_at=saved_search.alerts_opted_in_at,
+                    changed_at=self._now(),
+                )
             self._db.commit()
         except SQLAlchemyError:
             self._db.rollback()

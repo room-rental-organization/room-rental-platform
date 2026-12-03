@@ -14,6 +14,9 @@ export const workspaceLinks: Record<WorkspaceRole, WorkspaceLink[]> = {
   landlord: [
     { path: "/landlord", label: "Dashboard", view: "overview" },
     { path: "/landlord?view=listings", label: "Listings", view: "listings" },
+    { path: "/landlord?view=vacancies", label: "Vacancies", view: "vacancies" },
+    { path: "/landlord?view=performance", label: "Performance", view: "performance" },
+    { path: "/landlord?view=account", label: "Account", view: "account" },
     { path: "/landlord?view=enquiries", label: "Enquiries", view: "enquiries" },
     { path: "/landlord/leads", label: "Lead management" },
     { path: "/conversations", label: "Messages" },
@@ -22,7 +25,7 @@ export const workspaceLinks: Record<WorkspaceRole, WorkspaceLink[]> = {
       label: "Future interests",
       view: "future",
     },
-    { path: "/landlord/verification", label: "Trust & verification" },
+    { path: "/landlord/trust", label: "Trust & verification" },
     { path: "/landlord/reports", label: "Reports" },
   ],
   tenant: [
@@ -30,10 +33,20 @@ export const workspaceLinks: Record<WorkspaceRole, WorkspaceLink[]> = {
     { path: "/tenant/leads", label: "Enquiry progress" },
     { path: "/conversations", label: "Messages" },
     { path: "/tenant/reports", label: "Reports" },
+    { path: "/tenant/trust", label: "Verification" },
+    { path: "/tenant?view=profile", label: "Rental profile" },
+    { path: "/support", label: "Support" },
   ],
   admin: [
-    { path: "/admin", label: "Listings" },
-    { path: "/admin/verification", label: "Verification review" },
+    { path: "/admin", label: "Operations home" },
+    { path: "/admin/listings", label: "Listings" },
+    { path: "/admin/users", label: "Users and accounts" },
+    { path: "/admin/vacancies", label: "Vacancies" },
+    { path: "/admin/notifications", label: "Notifications" },
+    { path: "/admin/audit", label: "Audit events" },
+    { path: "/admin/abuse", label: "Abuse indicators" },
+    { path: "/admin/support", label: "Support cases" },
+    { path: "/admin/trust", label: "Verification review" },
     { path: "/admin/leads", label: "Lead management" },
     { path: "/admin/disputes", label: "Lead disputes" },
     { path: "/admin/reports", label: "Reports" },
@@ -169,21 +182,23 @@ export function WorkspaceShell({
   role,
   currentPath,
   title,
+  showHeader = true,
   children,
   ...navigation
 }: NavigationProps & {
   role: WorkspaceRole;
   currentPath: string;
   title: string;
+  showHeader?: boolean;
   children: ReactNode;
 }) {
   const content = (
     <>
-      <header className="role-workspace-header">
+      {showHeader && <header className="role-workspace-header">
         <p className="eyebrow">{role} workspace</p>
         <h1>{title}</h1>
         <p>{navigation.profile.full_name}</p>
-      </header>
+      </header>}
       {children}
     </>
   );

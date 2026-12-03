@@ -1,0 +1,157 @@
+.admin-notification-operations {
+  background: #fff;
+  border: 1px solid #e3e9e4;
+  border-radius: 14px;
+  display: grid;
+  gap: 18px;
+  margin-bottom: 24px;
+  padding: clamp(16px, 2.5vw, 24px);
+}
+
+.admin-notification-operations-heading,
+.admin-notification-list-heading {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.admin-notification-operations-heading h2 {
+  color: #233b30;
+  font-size: 22px;
+  margin: 0;
+}
+
+.admin-notification-operations-heading p:last-child,
+.admin-notification-state,
+.admin-notification-metrics-grid p {
+  color: #65756b;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 5px 0 0;
+}
+
+.admin-notification-counts {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.admin-notification-counts article {
+  background: #f5f8f6;
+  border: 1px solid #e8eee9;
+  border-radius: 9px;
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+}
+
+.admin-notification-counts span,
+.admin-notification-record-main span,
+.admin-notification-record-main time,
+.admin-notification-record-attempts {
+  color: #687a70;
+  font-size: 11px;
+}
+
+.admin-notification-counts strong {
+  color: #213e31;
+  font-size: 21px;
+}
+
+.admin-notification-metrics-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.admin-notification-metrics-grid section {
+  min-width: 0;
+}
+
+.admin-notification-metrics-grid h3,
+.admin-notification-list-heading h3 {
+  color: #2b4034;
+  font-size: 14px;
+  margin: 0;
+}
+
+.admin-notification-metrics-grid ul,
+.admin-notification-records {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.admin-notification-metrics-grid li {
+  align-items: center;
+  border-top: 1px solid #edf1ee;
+  color: #63736a;
+  display: flex;
+  font-size: 11px;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+
+.admin-notification-metrics-grid li strong {
+  color: #344c3e;
+}
+
+.admin-notification-list-heading label {
+  align-items: center;
+  color: #56685d;
+  display: flex;
+  font-size: 11px;
+  gap: 8px;
+}
+
+.admin-notification-list-heading select {
+  background: #fff;
+  border: 1px solid #ccd8d0;
+  border-radius: 6px;
+  color: #2b4034;
+  min-height: 34px;
+  padding: 5px 8px;
+}
+
+.admin-notification-records li {
+  border-top: 1px solid #e9efeb;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 0.8fr);
+  padding: 11px 0;
+}
+
+.admin-notification-record-main,
+.admin-notification-record-attempts {
+  display: grid;
+  gap: 4px;
+}
+
+.admin-notification-record-main strong {
+  color: #2b4034;
+  font-size: 12px;
+  text-transform: capitalize;
+}
+
+.admin-notification-record-attempts span {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .admin-notification-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-notification-metrics-grid,
+  .admin-notification-records li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-notification-operations-heading,
+  .admin-notification-list-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

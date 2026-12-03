@@ -101,12 +101,13 @@ def install_invalidation() -> None:
     from sqlalchemy.orm import Session
     from app.models.listing import Listing, ListingPhoto
     from app.models.listing_moderation import ListingModeration
+    from app.models.vacancy import Vacancy
     from app.models.area import Area
     from app.models.amenity import Amenity
 
     @event.listens_for(Session, 'before_flush')
     def track(session, context, instances):
-        relevant = (Listing, ListingPhoto, ListingModeration, Area, Amenity)
+        relevant = (Listing, ListingPhoto, ListingModeration, Area, Amenity, Vacancy)
         if any(isinstance(item, relevant) for item in session.new | session.dirty | session.deleted):
             session.info['public_listing_changed'] = True
 

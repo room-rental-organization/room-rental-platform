@@ -26,7 +26,9 @@ type ListingDetailsPageProps = {
   isAuthenticated: boolean;
   isTenant: boolean;
   listingId: number;
+  matchExposureId?: number | null;
   onReportListing?: (listingId: number) => void;
+  onReportLandlord?: (listingId: number) => void;
   onNavigate: (path: string) => void;
   onRetrySessionRestore: () => void;
   sessionNotice: string | null;
@@ -51,9 +53,9 @@ function formatDate(value: string): string {
   if (Number.isNaN(date.getTime())) {
     return "Date unavailable";
   }
-
   return new Intl.DateTimeFormat("en-ZA", { dateStyle: "medium" }).format(date);
 }
+
 
 const activeInterestStatuses: RentalInterestStatus[] = [
   "active",
@@ -79,7 +81,9 @@ export default function ListingDetailsPage({
   isAuthenticated,
   isTenant,
   listingId,
+  matchExposureId,
   onReportListing,
+  onReportLandlord,
   onNavigate,
   onRetrySessionRestore,
   sessionNotice,
@@ -183,7 +187,15 @@ export default function ListingDetailsPage({
     setContactRequestNotice(null);
     setIsSubmittingContactRequest(true);
     try {
-      await createContactRequest(accessToken, listingId);
+      if (matchExposureId != null) {
+        await createContactRequest(
+          accessToken,
+          listingId,
+          matchExposureId,
+        );
+      } else {
+        await createContactRequest(accessToken, listingId);
+      }
       setContactRequestNotice("Your contact request was submitted.");
     } catch (requestError: unknown) {
       setContactRequestError(
@@ -487,6 +499,16 @@ export default function ListingDetailsPage({
                 Report this listing
               </button>
             )}
+            {onReportLandlord !== undefined && (
+              <button
+                className="secondary-button"
+                onClick={() => onReportLandlord(listing.listing_id)}
+                type="button"
+              >
+                Report this landlord
+              </button>
+            )}
+
             <p style={{ color: "#596579", lineHeight: 1.7 }}>
               {listing.description}
             </p>

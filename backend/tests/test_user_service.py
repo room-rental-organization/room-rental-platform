@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -20,6 +20,12 @@ class UserServiceTests(unittest.TestCase):
             email="user@example.com",
             business_name="Original Business",
         )
+        actor_role_patch = patch(
+            "app.services.user_service.actor_role_for_user",
+            return_value="tenant",
+        )
+        actor_role_patch.start()
+        self.addCleanup(actor_role_patch.stop)
 
     def test_update_profile_changes_only_supplied_fields(self) -> None:
         result = self.service.update_profile(

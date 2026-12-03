@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
-import { rentalRequest } from "../features/rentals/api";
 
 import {
+  addReportNote,
   assignReportToSelf,
   dismissReport,
+  escalateReport,
   getAdminReports,
   getReportHistory,
   resolveReport,
+  setReportPriority,
+  type ReportReason,
   type ReportHistoryRecord,
+  type ReportPriority,
   type ReportResponse,
   type ReportStatus,
   type UserProfile,
@@ -17,6 +21,8 @@ type AdminReportsPageProps = {
   accessToken: string;
   profile: UserProfile;
   onBackToDashboard: () => void;
+  onOpenLeadDisputes: () => void;
+  onSignOut: () => void;
 };
 
 const statusOptions: { value: ReportStatus | "all"; label: string }[] = [
@@ -25,6 +31,20 @@ const statusOptions: { value: ReportStatus | "all"; label: string }[] = [
   { value: "under_review", label: "Under review" },
   { value: "resolved", label: "Resolved" },
   { value: "dismissed", label: "Dismissed" },
+];
+const reasonOptions: ReportReason[] = [
+  "scam",
+  "fake_listing",
+  "inaccurate_info",
+  "abusive",
+  "misleading_price",
+  "incorrect_availability",
+  "unauthorized_property",
+  "harassment",
+  "fake_account",
+  "suspicious_payment_request",
+  "policy_violation",
+  "other",
 ];
 
 const noteStyle = {
@@ -57,7 +77,9 @@ function formatDate(value: string): string {
 }
 
 function getTargetLabel(report: ReportResponse): string {
-  if (report.lead_id != null) return `Lead enquiry #${report.lead_id}`;
+  if (report.lead_id !== null) {
+    return `Lead #${report.lead_id}`;
+  }
   if (report.target_user_id !== null) {
     const accountLabel = `Account #${report.target_user_id}`;
     return report.listing_id === null
@@ -73,16 +95,26 @@ export default function AdminReportsPage({
   accessToken,
   profile,
   onBackToDashboard,
+  onOpenLeadDisputes,
 }: AdminReportsPageProps) {
   const [reports, setReports] = useState<ReportResponse[]>([]);
   const [statusFilter, setStatusFilter] = useState<ReportStatus | "all">(
     "open",
   );
+  const [reasonFilter, setReasonFilter] = useState<ReportReason | "all">("all");
+  const [priorityFilter, setPriorityFilter] = useState<
+    ReportPriority | "all"
+  >("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [historyByReport, setHistoryByReport] = useState<
     Record<number, ReportHistoryRecord[]>
   >({});
   const [expandedHistory, setExpandedHistory] = useState<number[]>([]);
   const [notes, setNotes] = useState<Record<number, string>>({});
+  const [priorities, setPriorities] = useState<
+    Record<number, ReportPriority>
+  >({});
   const [busyReportId, setBusyReportId] = useState<number | null>(null);
   const [historyLoadingId, setHistoryLoadingId] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -99,6 +131,11 @@ export default function AdminReportsPage({
         const currentReports = await getAdminReports(
           accessToken,
           statusFilter === "all" ? undefined : statusFilter,
+          {
+            reason: reasonFilter === "all" ? undefined : reasonFilter,
+            priority: priorityFilter === "all" ? undefined : priorityFilter,
+            query: appliedSearch || undefined,
+          },
         );
         if (active) {
           setReports(currentReports);
@@ -118,7 +155,7 @@ export default function AdminReportsPage({
     return () => {
       active = false;
     };
-  }, [accessToken, statusFilter]);
+  }, [accessToken, appliedSearch, priorityFilter, reasonFilter, statusFilter]);
 
   async function runAction(
     reportId: number,
@@ -132,7 +169,10 @@ export default function AdminReportsPage({
       const updatedReport = await action();
       setReports((currentReports) => {
         const remainsInFilter =
-          statusFilter === "all" || updatedReport.status === statusFilter;
+          (statusFilter === "all" || updatedReport.status === statusFilter) &&
+          (reasonFilter === "all" || updatedReport.reason === reasonFilter) &&
+          (priorityFilter === "all" ||
+            updatedReport.priority === priorityFilter);
         if (!remainsInFilter) {
           return currentReports.filter(
             (report) => report.report_id !== reportId,
@@ -214,7 +254,7 @@ export default function AdminReportsPage({
             Report #{report.report_id}
           </h3>
           <span className="role-chip">
-            {report.status.replaceAll("_", " ")}
+            {report.priority} priority · {report.status.replaceAll("_", " ")}
           </span>
         </div>
 
@@ -253,12 +293,27 @@ export default function AdminReportsPage({
         <p style={{ lineHeight: 1.6, margin: 0 }}>
           {report.details ?? "No additional details provided."}
         </p>
+        {report.lead_id !== null && (
+          <button
+            className="secondary-button"
+            onClick={onOpenLeadDisputes}
+            type="button"
+          >
+            Open lead dispute queue
+          </button>
+        )}
         <time
           dateTime={report.created_at}
           style={{ color: "#77868d", fontSize: 13 }}
         >
           Submitted {formatDate(report.created_at)}
         </time>
+        {report.closed_at !== null && (
+          <p style={{ color: "#566873", margin: 0 }}>
+            Closed {formatDate(report.closed_at)} ·{" "}
+            {report.closure_reason ?? "No closure reason recorded."}
+          </p>
+        )}
 
         {report.status === "under_review" && (
           <label
@@ -270,7 +325,7 @@ export default function AdminReportsPage({
               gap: 7,
             }}
           >
-            {report.lead_id != null ? "Dispute decision reason (required)" : "Resolution or dismissal note (optional)"}
+            Investigation note or required closure reason
             <textarea
               maxLength={2000}
               onChange={(event) =>
@@ -312,19 +367,86 @@ export default function AdminReportsPage({
           )}
           {report.status === "under_review" && (
             <>
+              <label style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                Priority
+                <select
+                  onChange={(event) =>
+                    setPriorities((current) => ({
+                      ...current,
+                      [report.report_id]: event.target.value as ReportPriority,
+                    }))
+                  }
+                  value={priorities[report.report_id] ?? report.priority}
+                >
+                  {(["low", "normal", "high", "urgent"] as const).map(
+                    (priority) => (
+                      <option key={priority} value={priority}>
+                        {priority}
+                      </option>
+                    ),
+                  )}
+                </select>
+                <button
+                  className="secondary-button"
+                  disabled={isBusy || note.trim().length === 0}
+                  onClick={() =>
+                    void runAction(
+                      report.report_id,
+                      () =>
+                        setReportPriority(
+                          accessToken,
+                          report.report_id,
+                          priorities[report.report_id] ?? report.priority,
+                          note.trim(),
+                        ),
+                      `Priority for report #${report.report_id} was updated.`,
+                    )
+                  }
+                  type="button"
+                >
+                  Update priority
+                </button>
+              </label>
               <button
-                className="primary-button"
-                disabled={isBusy || (report.lead_id != null && !note.trim())}
+                className="secondary-button"
+                disabled={isBusy || note.trim().length === 0}
                 onClick={() =>
                   void runAction(
                     report.report_id,
                     () =>
-                      resolveReport(accessToken, report.report_id, {
-                        note: note.trim() || undefined,
-                      }),
-                    `Report #${report.report_id} was resolved.`,
+                      addReportNote(
+                        accessToken,
+                        report.report_id,
+                        note.trim(),
+                      ),
+                    `An internal note was added to report #${report.report_id}.`,
                   )
                 }
+                type="button"
+              >
+                Add internal note
+              </button>
+              <button
+                className="primary-button"
+                disabled={isBusy || note.trim().length === 0}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Resolve report #${report.report_id}? This will not resolve an associated lead dispute.`,
+                    )
+                  ) {
+                    void runAction(
+                      report.report_id,
+                      () =>
+                        resolveReport(accessToken, report.report_id, {
+                          note: note.trim(),
+                        }),
+                      report.lead_id === null
+                        ? `Report #${report.report_id} was resolved.`
+                        : `Report #${report.report_id} was resolved; its lead dispute remains a separate decision.`,
+                    );
+                  }
+                }}
                 style={{ margin: 0, width: "auto" }}
                 type="button"
               >
@@ -332,22 +454,52 @@ export default function AdminReportsPage({
               </button>
               <button
                 className="secondary-button"
-                disabled={isBusy || (report.lead_id != null && !note.trim())}
-                onClick={() =>
-                  void runAction(
-                    report.report_id,
-                    () =>
-                      dismissReport(accessToken, report.report_id, {
-                        note: note.trim() || undefined,
-                      }),
-                    `Report #${report.report_id} was dismissed.`,
-                  )
-                }
+                disabled={isBusy || !note.trim()}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Dismiss report #${report.report_id}? This will not resolve an associated lead dispute.`,
+                    )
+                  ) {
+                    void runAction(
+                      report.report_id,
+                      () =>
+                        dismissReport(accessToken, report.report_id, {
+                          note: note.trim(),
+                        }),
+                      `Report #${report.report_id} was dismissed.`,
+                    );
+                  }
+                }}
                 type="button"
               >
                 Dismiss
               </button>
-              <button className="secondary-button" type="button" disabled={isBusy || !note.trim()} onClick={() => void runAction(report.report_id, () => rentalRequest<ReportResponse>(`/admin/reports/${report.report_id}/notes`, accessToken, "POST", { note: note.trim() }), `Internal note added to report #${report.report_id}.`)}>Add internal note</button>
+              <button
+                className="secondary-button"
+                disabled={isBusy || note.trim().length === 0}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Escalate report #${report.report_id} as urgent?`,
+                    )
+                  ) {
+                    void runAction(
+                      report.report_id,
+                      () =>
+                        escalateReport(
+                          accessToken,
+                          report.report_id,
+                          note.trim(),
+                        ),
+                      `Report #${report.report_id} was escalated.`,
+                    );
+                  }
+                }}
+                type="button"
+              >
+                Escalate
+              </button>
             </>
           )}
           <button
@@ -418,19 +570,22 @@ export default function AdminReportsPage({
             <p className="eyebrow">Room Rentals · Administration</p>
             <h2 id="admin-reports-heading">Report queue</h2>
             <p className="intro" style={{ marginBottom: 0 }}>
-              Welcome, {profile.full_name}. Review, assign, and close reports.
+              Welcome, {profile.full_name}. Review, assign, prioritize, and close reports. Closing a report does not resolve an associated lead dispute.
             </p>
           </div>
 
         </header>
 
-        <div
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setAppliedSearch(searchQuery.trim());
+          }}
           style={{
             alignItems: "end",
             display: "flex",
             flexWrap: "wrap",
             gap: 12,
-            justifyContent: "space-between",
             marginBottom: 20,
           }}
         >
@@ -460,6 +615,85 @@ export default function AdminReportsPage({
               ))}
             </select>
           </label>
+          <label
+            style={{
+              color: "#344852",
+              display: "grid",
+              fontSize: 14,
+              fontWeight: 650,
+              gap: 7,
+              maxWidth: 250,
+              width: "100%",
+            }}
+          >
+            Category
+            <select
+              onChange={(event) =>
+                setReasonFilter(event.target.value as ReportReason | "all")
+              }
+              style={noteStyle}
+              value={reasonFilter}
+            >
+              <option value="all">All categories</option>
+              {reasonOptions.map((reason) => (
+                <option key={reason} value={reason}>
+                  {reason.replaceAll("_", " ")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label
+            style={{
+              color: "#344852",
+              display: "grid",
+              fontSize: 14,
+              fontWeight: 650,
+              gap: 7,
+              maxWidth: 200,
+              width: "100%",
+            }}
+          >
+            Priority
+            <select
+              onChange={(event) =>
+                setPriorityFilter(
+                  event.target.value as ReportPriority | "all",
+                )
+              }
+              style={noteStyle}
+              value={priorityFilter}
+            >
+              <option value="all">All priorities</option>
+              {(["low", "normal", "high", "urgent"] as const).map(
+                (priority) => (
+                  <option key={priority} value={priority}>
+                    {priority}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <label
+            style={{
+              color: "#344852",
+              display: "grid",
+              flex: "1 1 220px",
+              fontSize: 14,
+              fontWeight: 650,
+              gap: 7,
+            }}
+          >
+            Search report details or record ID
+            <input
+              maxLength={100}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              style={noteStyle}
+              value={searchQuery}
+            />
+          </label>
+          <button className="primary-button" style={{ margin: 0 }} type="submit">
+            Search
+          </button>
           <button
             className="secondary-button"
             onClick={onBackToDashboard}
@@ -467,7 +701,7 @@ export default function AdminReportsPage({
           >
             Back to listing moderation
           </button>
-        </div>
+        </form>
 
         {errorMessage !== null && (
           <p className="message message-error" role="alert">

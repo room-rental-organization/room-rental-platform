@@ -11,6 +11,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Identity,
+    Index,
     Numeric,
     String,
     Text,
@@ -49,6 +50,7 @@ class Listing(Base):
             "availability_status IN ('available', 'reserved', 'occupied')",
             name="listings_availability_status_check",
         ),
+        Index("listings_landlord_id_idx", "landlord_id", "listing_id"),
     )
 
     listing_id: Mapped[int] = mapped_column(
@@ -132,6 +134,10 @@ class Listing(Base):
         lazy="selectin",
         order_by="ListingPhoto.photo_id",
     )
+    vacancies: Mapped[list["Vacancy"]] = relationship(
+        back_populates="listing",
+        cascade="save-update, merge",
+    )
     amenities: Mapped[list[Amenity]] = relationship(
         secondary=listing_amenities,
         back_populates="listings",
@@ -168,3 +174,6 @@ class ListingPhoto(Base):
         server_default=func.now(),
     )
     listing: Mapped[Listing] = relationship(back_populates="photos")
+
+
+from app.models.vacancy import Vacancy

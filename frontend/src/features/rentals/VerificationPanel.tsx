@@ -409,7 +409,7 @@ function VerificationAudit({ token, id }: { token: string; id: number }) {
   );
 }
 
-function LandlordTrustPanel({
+export function LandlordTrustPanel({
   listingId,
   token,
 }: {
@@ -424,6 +424,8 @@ function LandlordTrustPanel({
     verified: "Verified",
     under_review: "Under review",
     unverified: "Unverified",
+    expired: "Expired",
+    rejected: "Rejected",
   };
   return (
     <DataPanel title="Landlord and property trust" resource={resource}>
@@ -446,7 +448,7 @@ function LandlordTrustPanel({
             </div>
             <div>
               <dt>Listing verification</dt>
-              <dd>{status[resource.data.listing_verification_status]}</dd>
+              <dd>{["approved", "restored"].includes(resource.data.listing_moderation_status ?? "") ? "Verified" : "Unverified"}</dd>
             </div>
             <div>
               <dt>Active listings</dt>

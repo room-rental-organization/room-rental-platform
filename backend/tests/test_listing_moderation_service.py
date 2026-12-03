@@ -1,7 +1,8 @@
 import unittest
 from datetime import date, datetime
 from decimal import Decimal
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -13,17 +14,30 @@ from app.services.listing_moderation_service import (
     ModerationReasonRequiredError,
     ModerationStateError,
 )
+from app.services.trust_verification_service import VerificationRequiredError
 
 
 class ListingModerationServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
+        monitor_patch = patch(
+            "app.services.abuse_monitoring_service.AbuseMonitoringService.evaluate_event",
+        )
+        monitor_patch.start()
+        self.addCleanup(monitor_patch.stop)
         self.repository = Mock()
         self.assistant_repository = Mock()
         self.service = ListingModerationService(self.db)
         self.service._listings = self.repository
         self.service._assistant = self.assistant_repository
         self.service._search_alerts = Mock()
+        self.verification = Mock()
+        self.verification_patcher = patch(
+            "app.services.listing_moderation_service.TrustVerificationService",
+            return_value=self.verification,
+        )
+        self.verification_patcher.start()
+        self.addCleanup(self.verification_patcher.stop)
 
     @staticmethod
     def make_listing(
@@ -110,10 +124,17 @@ class ListingModerationServiceTests(unittest.TestCase):
     ) -> None:
         listing = self.make_listing()
         self.repository.get_by_id.return_value = listing
+        self.repository.add_moderation_decision.return_value = SimpleNamespace(
+            moderation_id=19,
+        )
 
         result = self.service.approve_listing(12, 4)
 
         self.assertEqual(result.status, "active")
+        self.verification.require_landlord_listing_verification.assert_called_once_with(
+            8,
+            12,
+        )
         self.repository.add_moderation_decision.assert_called_once_with(
             12,
             4,
@@ -130,7 +151,20 @@ class ListingModerationServiceTests(unittest.TestCase):
         self.db.commit.assert_called_once()
         self.service._search_alerts.notify_for_approved_listing.assert_called_once_with(
             listing,
+            moderation_id=19,
         )
+
+    def test_approval_requires_active_landlord_verification(self) -> None:
+        self.repository.get_by_id.return_value = self.make_listing()
+        self.verification.require_landlord_listing_verification.side_effect = (
+            VerificationRequiredError("Property verification is required.")
+        )
+
+        with self.assertRaises(ModerationStateError):
+            self.service.approve_listing(12, 4)
+
+        self.repository.add_moderation_decision.assert_not_called()
+        self.db.commit.assert_not_called()
 
     def test_rejection_notifies_landlord_with_reason(self) -> None:
         self.repository.get_by_id.return_value = self.make_listing()
@@ -209,6 +243,55 @@ class ListingModerationServiceTests(unittest.TestCase):
 
         self.repository.add_moderation_decision.assert_not_called()
         self.db.commit.assert_not_called()
+
+    def test_requesting_corrections_returns_listing_to_draft_and_audits(self) -> None:
+        listing = self.make_listing(status="active")
+        self.repository.get_by_id.return_value = listing
+
+        result = self.service.request_corrections(
+            12,
+            4,
+            "Update the availability and rental details.",
+        )
+
+        self.assertEqual(result.status, "draft")
+        self.repository.add_moderation_decision.assert_called_once_with(
+            12,
+            4,
+            "correction_requested",
+            "Update the availability and rental details.",
+        )
+        self.db.commit.assert_called_once()
+
+    def test_restoration_requires_reason_and_records_decision(self) -> None:
+        listing = self.make_listing(status="removed")
+        self.repository.get_by_id.return_value = listing
+        self.repository.add_moderation_decision.return_value = SimpleNamespace(
+            moderation_id=20,
+        )
+
+        result = self.service.restore_listing(
+            12,
+            4,
+            "Investigation confirmed the listing may be restored.",
+        )
+
+        self.assertEqual(result.status, "active")
+        self.repository.add_moderation_decision.assert_called_once_with(
+            12,
+            4,
+            "restored",
+            "Investigation confirmed the listing may be restored.",
+        )
+        self.verification.require_landlord_listing_verification.assert_called_once_with(
+            8,
+            12,
+        )
+        self.db.commit.assert_called_once()
+        self.service._search_alerts.notify_for_approved_listing.assert_called_once_with(
+            listing,
+            moderation_id=20,
+        )
 
     def test_approval_rejects_non_pending_listing(self) -> None:
         self.repository.get_by_id.return_value = self.make_listing(

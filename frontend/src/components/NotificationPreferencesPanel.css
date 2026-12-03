@@ -1,0 +1,252 @@
+.notification-preferences-panel {
+  background: #fff;
+  border: 1px solid #e4ebe6;
+  border-radius: 16px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: clamp(18px, 3vw, 26px);
+}
+
+.notification-preferences-heading h2 {
+  color: #203b2e;
+  font-size: clamp(21px, 2.4vw, 27px);
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+
+.notification-preferences-eyebrow {
+  color: #688271;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  margin: 0 0 7px;
+}
+
+.notification-preferences-intro,
+.notification-preferences-frequency,
+.notification-preferences-whatsapp-help,
+.notification-preferences-consent-note,
+.notification-preferences-status {
+  color: #5a6e61;
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0;
+}
+
+.notification-preferences-frequency {
+  background: #f3f7f4;
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+
+.notification-delivery-schedule {
+  background: #f7faf8;
+  border: 1px solid #e4ebe6;
+  border-radius: 10px;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.notification-delivery-schedule h3,
+.notification-delivery-schedule p {
+  margin: 0;
+}
+
+.notification-delivery-schedule h3 {
+  color: #253e31;
+  font-size: 15px;
+}
+
+.notification-delivery-schedule p {
+  color: #687a70;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.notification-delivery-schedule > label,
+.notification-quiet-hours-fields label {
+  color: #40574a;
+  display: grid;
+  font-size: 12px;
+  font-weight: 650;
+  gap: 6px;
+}
+
+.notification-delivery-schedule select,
+.notification-delivery-schedule input:not([type="checkbox"]) {
+  background: #fff;
+  border: 1px solid #cbd9cf;
+  border-radius: 7px;
+  box-sizing: border-box;
+  color: #253e31;
+  font: inherit;
+  min-height: 38px;
+  padding: 7px 9px;
+  width: 100%;
+}
+
+.notification-quiet-hours-toggle {
+  align-items: center;
+  color: #40574a;
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+}
+
+.notification-quiet-hours-toggle input {
+  accent-color: #176b55;
+}
+
+.notification-quiet-hours-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.notification-preferences-save {
+  background: #176b55;
+  border: 0;
+  border-radius: 7px;
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  justify-self: start;
+  min-height: 38px;
+  padding: 8px 14px;
+}
+
+.notification-preferences-save:disabled {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.notification-preferences-column-headings,
+.notification-preference-row {
+  align-items: center;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) 82px 82px;
+}
+
+.notification-preferences-column-headings {
+  color: #687a70;
+  font-size: 11px;
+  font-weight: 750;
+  padding: 0 14px 8px;
+  text-align: center;
+}
+
+.notification-preferences-column-headings span:first-child {
+  text-align: left;
+}
+
+.notification-preference-row {
+  border-top: 1px solid #e8eee9;
+  min-height: 78px;
+  padding: 12px 14px;
+}
+
+.notification-preference-description h3 {
+  color: #253e31;
+  font-size: 14px;
+  margin: 0;
+}
+
+.notification-preference-description p {
+  color: #687a70;
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 4px 0 0;
+}
+
+.notification-preference-toggle {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: 32px;
+}
+
+.notification-preference-toggle input {
+  accent-color: #176b55;
+  height: 17px;
+  width: 17px;
+}
+
+.notification-preference-toggle input:focus-visible {
+  outline: 3px solid #85b79d;
+  outline-offset: 3px;
+}
+
+.notification-preference-toggle input:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.notification-preference-mobile-label {
+  display: none;
+}
+
+.notification-preference-unavailable {
+  color: #7a8980;
+  font-size: 11px;
+  text-align: center;
+}
+
+.notification-preferences-whatsapp-help a {
+  color: #176b55;
+  font-weight: 700;
+}
+
+.notification-preferences-retry {
+  background: transparent;
+  border: 0;
+  color: #176b55;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  padding: 0;
+  text-decoration: underline;
+}
+
+@media (max-width: 600px) {
+  .notification-preferences-column-headings {
+    display: none;
+  }
+
+  .notification-preference-row {
+    gap: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .notification-preference-description {
+    grid-column: 1 / -1;
+  }
+
+  .notification-preference-toggle {
+    align-items: center;
+    background: #f7faf8;
+    border-radius: 8px;
+    gap: 8px;
+    justify-content: flex-start;
+    padding: 8px 10px;
+  }
+
+  .notification-preference-mobile-label {
+    color: #40574a;
+    display: inline;
+    font-size: 12px;
+    font-weight: 650;
+  }
+
+  .notification-preference-unavailable {
+    align-items: center;
+    display: flex;
+    font-size: 12px;
+    gap: 8px;
+    text-align: left;
+  }
+}

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, ForeignKey, Identity, Text, func
+from sqlalchemy import BigInteger, ForeignKey, Identity, Index, Text, func
 from sqlalchemy.dialects.postgresql import ENUM, TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -9,6 +9,14 @@ from app.db.base import Base
 
 class ListingModeration(Base):
     __tablename__ = "listing_moderation"
+    __table_args__ = (
+        Index(
+            "listing_moderation_latest_idx",
+            "listing_id",
+            "decided_at",
+            "moderation_id",
+        ),
+    )
 
     moderation_id: Mapped[int] = mapped_column(
         BigInteger,
@@ -30,6 +38,8 @@ class ListingModeration(Base):
             "approved",
             "rejected",
             "flagged",
+            "correction_requested",
+            "restored",
             name="moderation_decision_enum",
             create_type=False,
         ),

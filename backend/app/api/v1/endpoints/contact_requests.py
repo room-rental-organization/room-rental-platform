@@ -1,7 +1,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -18,9 +18,11 @@ from app.services.contact_request_service import (
     ContactRequestDuplicateError,
     ContactRequestForbiddenError,
     ContactRequestListingUnavailableError,
+    ContactRequestMatchAttributionError,
     ContactRequestNotFoundError,
     ContactRequestService,
     ContactRequestStateError,
+    ContactRequestVerificationRequiredError,
 )
 
 
@@ -85,6 +87,9 @@ def list_received_contact_requests(
             listing_id=contact_request.listing_id,
             status=contact_request.status,
             requested_at=contact_request.requested_at,
+            vacancy_id=contact_request.vacancy_id,
+            closure_reason=contact_request.closure_reason,
+            closed_at=contact_request.closed_at,
             listing_title=listing_title,
             listing_address=listing_address,
             tenant_name=tenant_name,
@@ -107,14 +112,22 @@ def list_received_contact_requests(
 )
 def create_contact_request(
     listing_id: Annotated[int, Path(gt=0)],
+    match_exposure_id: Annotated[int | None, Query(gt=0)] = None,
     current_tenant: User = Depends(tenant_dependency),
     service: ContactRequestService = Depends(get_contact_request_service),
 ) -> ContactRequestResponse:
     try:
-        contact_request = service.create_request(
-            current_tenant.user_id,
-            listing_id,
-        )
+        if match_exposure_id is None:
+            contact_request = service.create_request(
+                current_tenant.user_id,
+                listing_id,
+            )
+        else:
+            contact_request = service.create_request(
+                current_tenant.user_id,
+                listing_id,
+                match_exposure_id=match_exposure_id,
+            )
     except ContactRequestListingUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -125,9 +138,19 @@ def create_contact_request(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
         ) from exc
+    except ContactRequestVerificationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
     except ContactRequestDuplicateError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except ContactRequestMatchAttributionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:

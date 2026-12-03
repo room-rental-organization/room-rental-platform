@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.report import Report, ReportHistory
@@ -43,10 +43,29 @@ class ReportRepository:
     def list_for_admin(
         self,
         status_filter: str | None = None,
+        reason_filter: str | None = None,
+        priority_filter: str | None = None,
+        query: str | None = None,
     ) -> list[Report]:
         statement = select(Report)
         if status_filter is not None:
             statement = statement.where(Report.status == status_filter)
+        if reason_filter is not None:
+            statement = statement.where(Report.reason == reason_filter)
+        if priority_filter is not None:
+            statement = statement.where(Report.priority == priority_filter)
+        if query:
+            normalized = query.strip()
+            search_term = f"%{normalized}%"
+            statement = statement.where(
+                or_(
+                    Report.details.ilike(search_term),
+                    cast(Report.report_id, String).ilike(search_term),
+                    cast(Report.listing_id, String).ilike(search_term),
+                    cast(Report.target_user_id, String).ilike(search_term),
+                    cast(Report.lead_id, String).ilike(search_term),
+                ),
+            )
         statement = statement.order_by(
             Report.created_at.desc(),
             Report.report_id.desc(),
@@ -76,6 +95,22 @@ class ReportRepository:
                 Report.lead_id == lead_id,
                 Report.status.in_(("open", "under_review")),
             )
+            .order_by(Report.created_at.desc(), Report.report_id.desc())
+            .limit(1)
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return self._db.scalar(statement)
+
+    def get_latest_lead_dispute(
+        self,
+        lead_id: int,
+        *,
+        for_update: bool = False,
+    ) -> Report | None:
+        statement = (
+            select(Report)
+            .where(Report.lead_id == lead_id)
             .order_by(Report.created_at.desc(), Report.report_id.desc())
             .limit(1)
         )

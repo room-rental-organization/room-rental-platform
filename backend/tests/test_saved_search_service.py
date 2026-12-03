@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.models.notification_preference import NotificationPreferenceChange
 from app.models.saved_search import SavedSearch
 from app.models.whatsapp import WhatsAppContact
 from app.schemas.saved_search import SavedSearchCreateRequest
@@ -80,6 +81,11 @@ class SavedSearchServiceTests(unittest.TestCase):
         self.assertTrue(result.alerts_enabled)
         self.assertIsNotNone(result.alerts_opted_in_at)
         self.repository.add.assert_called_once_with(result)
+        change = self.db.add.call_args.args[0]
+        self.assertIsInstance(change, NotificationPreferenceChange)
+        self.assertEqual(change.event_category, "saved_search")
+        self.assertEqual(change.channel, "whatsapp")
+        self.assertEqual(change.consent_action, "granted")
 
     def test_enabling_alert_for_unowned_search_is_not_allowed(self) -> None:
         self.repository.get_for_tenant.return_value = None
@@ -113,6 +119,10 @@ class SavedSearchServiceTests(unittest.TestCase):
         self.assertIs(result, saved_search)
         self.assertFalse(result.alerts_enabled)
         self.assertIsNone(result.alerts_opted_in_at)
+        change = self.db.add.call_args.args[0]
+        self.assertIsInstance(change, NotificationPreferenceChange)
+        self.assertEqual(change.saved_search_id, 4)
+        self.assertEqual(change.consent_action, "withdrawn")
         self.db.commit.assert_called_once()
 
     def test_list_saved_searches_uses_authenticated_tenant(self) -> None:

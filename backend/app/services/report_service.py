@@ -13,6 +13,10 @@ from app.repositories.user_repository import UserRepository
 from app.schemas.report import ReportCreateRequest, ReportResponse
 from app.services.listing_service import ListingService
 from app.services.lead_service import LeadService, LeadStateError
+from app.services.security_audit_service import (
+    actor_role_for_user,
+    record_security_audit,
+)
 
 
 class ReportNotFoundError(Exception):
@@ -111,6 +115,7 @@ class ReportService:
             tenant_id=tenant_id,
             reason=request.reason,
             status=self.OPEN_STATUS,
+            priority="normal",
             details=request.details,
         )
         try:
@@ -121,7 +126,21 @@ class ReportService:
                 "submitted",
             )
             if lead is not None:
-                LeadService(self._db).prepare_report_dispute(lead)
+                LeadService(self._db).prepare_report_dispute(
+                    lead,
+                    report_id=report.report_id,
+                    actor_user_id=tenant_id,
+                )
+            record_security_audit(
+                self._db,
+                actor_user_id=tenant_id,
+                actor_role=actor_role_for_user(self._db, tenant_id),
+                action_type="report.created",
+                resource_type="report",
+                resource_id=report.report_id,
+                reason=request.reason,
+                monitor_abuse=True,
+            )
             self._db.commit()
         except SQLAlchemyError:
             self._db.rollback()
@@ -140,10 +159,18 @@ class ReportService:
     def list_for_admin(
         self,
         status_filter: str | None = None,
+        reason_filter: str | None = None,
+        priority_filter: str | None = None,
+        query: str | None = None,
     ) -> list[ReportResponse]:
         return [
             ReportResponse.model_validate(report)
-            for report in self._reports.list_for_admin(status_filter)
+            for report in self._reports.list_for_admin(
+                status_filter,
+                reason_filter,
+                priority_filter,
+                query,
+            )
         ]
 
     def get_history(self, report_id: int) -> list[ReportHistory]:
@@ -160,7 +187,61 @@ class ReportService:
             raise ReportStateError("Only unassigned open reports can be assigned.")
         report.admin_id = admin_id
         report.status = self.UNDER_REVIEW_STATUS
+        report.assigned_at = self._now()
         self._record_and_commit(report_id, admin_id, "assigned")
+        return ReportResponse.model_validate(report)
+
+    def set_priority(
+        self,
+        report_id: int,
+        admin_id: int,
+        priority: str,
+        reason: str,
+    ) -> ReportResponse:
+        report = self._get_report(report_id, for_update=True)
+        if report.status not in {self.OPEN_STATUS, self.UNDER_REVIEW_STATUS}:
+            raise ReportStateError(
+                "Only open reports can have their priority changed.",
+            )
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise ReportStateError("A reason is required to change priority.")
+        if priority not in {"low", "normal", "high", "urgent"}:
+            raise ReportStateError("The selected report priority is invalid.")
+        previous_priority = report.priority
+        report.priority = priority
+        self._record_and_commit(
+            report_id,
+            admin_id,
+            "priority_changed",
+            f"{previous_priority} -> {priority}: {normalized_reason}",
+        )
+        return ReportResponse.model_validate(report)
+
+    def escalate_report(
+        self,
+        report_id: int,
+        admin_id: int,
+        reason: str,
+    ) -> ReportResponse:
+        report = self._get_report(report_id, for_update=True)
+        if report.status not in {self.OPEN_STATUS, self.UNDER_REVIEW_STATUS}:
+            raise ReportStateError(
+                "Only open reports can be escalated.",
+            )
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise ReportStateError("A reason is required to escalate a report.")
+        if report.escalated_at is not None:
+            raise ReportStateError("This report has already been escalated.")
+        report.priority = "urgent"
+        report.escalated_at = self._now()
+        self._record_and_commit(
+            report_id,
+            admin_id,
+            "escalated",
+            normalized_reason,
+        )
         return ReportResponse.model_validate(report)
 
     def resolve_report(
@@ -218,48 +299,25 @@ class ReportService:
         action: str,
         note: str | None,
     ) -> ReportResponse:
-        report = self._get_report(report_id)
-        lead = None
-        if report.lead_id is not None:
-            lead = self._leads.get_for_admin(
-                report.lead_id,
-                for_update=True,
-            )
-            report = self._get_report(report_id, for_update=True)
-        else:
-            report = self._get_report(report_id, for_update=True)
+        report = self._get_report(report_id, for_update=True)
         if report.status != self.UNDER_REVIEW_STATUS:
             raise ReportStateError(
                 "Only reports under review can be resolved or dismissed.",
             )
         normalized_note = note.strip() if note is not None else None
-        if report.lead_id is not None:
-            if lead is None:
-                raise ReportStateError(
-                    "The lead associated with this report is unavailable.",
-                )
-            if lead.dispute_status != "open":
-                raise ReportStateError(
-                    "The lead dispute is no longer open.",
-                )
-            if not normalized_note:
-                raise ReportStateError(
-                    "A reason is required to resolve or dismiss a lead dispute.",
-                )
-            lead.dispute_status = (
-                "resolved"
-                if new_status == self.RESOLVED_STATUS
-                else "dismissed"
+        if not normalized_note:
+            raise ReportStateError(
+                "A closure reason is required to resolve or dismiss a report.",
             )
-            lead.billing_eligible = False
-            lead.updated_at = datetime.now()
         report.status = new_status
+        report.closure_reason = normalized_note
+        report.closed_at = self._now()
         try:
             self._reports.add_history(
                 report_id,
                 admin_id,
                 action,
-                normalized_note or None,
+                normalized_note,
             )
             self._db.commit()
         except SQLAlchemyError:
@@ -280,6 +338,21 @@ class ReportService:
                 actor_user_id,
                 action,
                 note,
+            )
+            record_security_audit(
+                self._db,
+                actor_user_id=actor_user_id,
+                actor_role="admin",
+                action_type=f"report.{action}",
+                resource_type="report",
+                resource_id=report_id,
+                reason=(
+                    "Report decision is retained in report history."
+                    if action
+                    in {"resolved", "dismissed", "escalated", "priority_changed"}
+                    else None
+                ),
+                monitor_abuse=True,
             )
             self._db.commit()
         except SQLAlchemyError:

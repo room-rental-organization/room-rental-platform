@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Integer,
     Index,
@@ -43,6 +44,11 @@ class Lead(Base):
             "contact_request_id",
             name="leads_contact_request_id_key",
         ),
+        ForeignKeyConstraint(
+            ["vacancy_id", "listing_id"],
+            ["vacancies.vacancy_id", "vacancies.listing_id"],
+            name="leads_vacancy_listing_fkey",
+        ),
         Index(
             "leads_landlord_created_idx",
             "landlord_id",
@@ -59,6 +65,13 @@ class Lead(Base):
             "leads_stage_updated_idx",
             "stage",
             "updated_at",
+            "lead_id",
+        ),
+        Index(
+            "leads_listing_stage_idx",
+            "listing_id",
+            "stage",
+            "dispute_status",
             "lead_id",
         ),
     )
@@ -92,6 +105,7 @@ class Lead(Base):
         ForeignKey("listings.listing_id", name="leads_listing_id_fkey"),
         nullable=False,
     )
+    vacancy_id: Mapped[int | None] = mapped_column(BigInteger)
     stage: Mapped[str] = mapped_column(
         String(24),
         nullable=False,
@@ -149,6 +163,12 @@ class LeadStageHistory(Base):
             "changed_at",
             "history_id",
         ),
+        Index(
+            "lead_stage_history_stage_changed_idx",
+            "to_stage",
+            "changed_at",
+            "lead_id",
+        ),
     )
 
     history_id: Mapped[int] = mapped_column(
@@ -181,3 +201,57 @@ class LeadStageHistory(Base):
         server_default=func.now(),
     )
     note: Mapped[str | None] = mapped_column(Text)
+
+
+class LeadDisputeHistory(Base):
+    __tablename__ = "lead_dispute_history"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('opened', 'resolved', 'dismissed')",
+            name="lead_dispute_history_action_check",
+        ),
+        Index(
+            "lead_dispute_history_lead_created_idx",
+            "lead_id",
+            "created_at",
+            "history_id",
+        ),
+    )
+
+    history_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        Identity(always=True),
+        primary_key=True,
+    )
+    lead_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "leads.lead_id",
+            name="lead_dispute_history_lead_id_fkey",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    report_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "report.report_id",
+            name="lead_dispute_history_report_id_fkey",
+            ondelete="SET NULL",
+        ),
+    )
+    actor_user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "users.user_id",
+            name="lead_dispute_history_actor_user_id_fkey",
+        ),
+        nullable=False,
+    )
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.now(),
+    )

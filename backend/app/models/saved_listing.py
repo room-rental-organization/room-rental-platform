@@ -25,6 +25,12 @@ class SavedListing(Base):
             name="saved_listings_tenant_listing_key",
         ),
         Index("ix_saved_listings_tenant_id", "tenant_id"),
+        Index(
+            "saved_listings_tenant_created_idx",
+            "tenant_id",
+            "created_at",
+            "saved_listing_id",
+        ),
     )
 
     saved_listing_id: Mapped[int] = mapped_column(

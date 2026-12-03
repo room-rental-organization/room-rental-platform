@@ -1,16 +1,30 @@
 import logging
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Path,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import require_role
+from app.api.dependencies import (
+    require_admin_permission,
+    require_any_role,
+    require_role,
+)
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.trust_verification import (
     AccountPhoneVerificationStartRequest,
     AccountPhoneVerificationStatusResponse,
+    AdminVerificationEvidenceResponse,
     AdminVerificationRequestResponse,
     PublicLandlordTrustResponse,
     VerificationDecisionRequest,
@@ -27,9 +41,11 @@ from app.services.whatsapp_service import (
 )
 from app.services.trust_verification_service import (
     TrustVerificationService,
+    VerificationEvidenceError,
     VerificationListingError,
     VerificationRateLimitError,
     VerificationRequestNotFoundError,
+    VerificationRoleError,
     VerificationSubmissionStateError,
 )
 
@@ -37,7 +53,12 @@ from app.services.trust_verification_service import (
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["trust and verification"])
 landlord_dependency = require_role("landlord")
-admin_dependency = require_role("admin")
+verification_user_dependency = require_any_role("tenant", "landlord")
+admin_review_dependency = require_admin_permission("verification.review")
+admin_evidence_dependency = require_admin_permission(
+    "verification.evidence.read",
+)
+MAX_EVIDENCE_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 def get_trust_verification_service(
@@ -53,7 +74,17 @@ def get_whatsapp_service(
 
 
 def _raise_http_error(error: Exception, request_id: int | None = None) -> NoReturn:
-    if isinstance(error, (VerificationRequestNotFoundError, VerificationListingError)):
+    if isinstance(error, VerificationRequestNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    if isinstance(error, VerificationRoleError):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(error),
+        ) from error
+    if isinstance(error, VerificationListingError):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
@@ -68,6 +99,11 @@ def _raise_http_error(error: Exception, request_id: int | None = None) -> NoRetu
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(error),
         ) from error
+    if isinstance(error, VerificationEvidenceError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
     logger.exception("Trust verification request failed for %s", request_id)
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -80,7 +116,7 @@ def _raise_http_error(error: Exception, request_id: int | None = None) -> NoRetu
     response_model=list[VerificationRequestResponse],
 )
 def list_my_verifications(
-    current_landlord: User = Depends(landlord_dependency),
+    current_landlord: User = Depends(verification_user_dependency),
     service: TrustVerificationService = Depends(
         get_trust_verification_service,
     ),
@@ -96,11 +132,15 @@ def list_my_verifications(
     response_model=AccountPhoneVerificationStatusResponse,
 )
 def get_account_phone_verification_status(
-    current_landlord: User = Depends(landlord_dependency),
+    current_landlord: User = Depends(verification_user_dependency),
+    service: TrustVerificationService = Depends(
+        get_trust_verification_service,
+    ),
 ) -> AccountPhoneVerificationStatusResponse:
-    return AccountPhoneVerificationStatusResponse(
-        verified=current_landlord.phone_verified_at is not None,
-    )
+    try:
+        return service.phone_status(current_landlord.user_id)
+    except SQLAlchemyError as exc:
+        _raise_http_error(exc)
 
 
 @router.post(
@@ -109,7 +149,7 @@ def get_account_phone_verification_status(
 )
 def start_account_phone_verification(
     request: AccountPhoneVerificationStartRequest,
-    current_landlord: User = Depends(landlord_dependency),
+    current_landlord: User = Depends(verification_user_dependency),
     service: WhatsAppService = Depends(get_whatsapp_service),
 ) -> dict[str, str]:
     try:
@@ -127,7 +167,7 @@ def start_account_phone_verification(
         ) from exc
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="The phone number on this account cannot be verified.",
         ) from exc
     except (RuntimeError, SQLAlchemyError) as exc:
@@ -151,7 +191,7 @@ def start_account_phone_verification(
 )
 def submit_verification(
     request: VerificationSubmissionRequest,
-    current_landlord: User = Depends(landlord_dependency),
+    current_landlord: User = Depends(verification_user_dependency),
     service: TrustVerificationService = Depends(
         get_trust_verification_service,
     ),
@@ -160,6 +200,7 @@ def submit_verification(
         return service.submit(current_landlord.user_id, request)
     except (
         VerificationListingError,
+        VerificationRoleError,
         VerificationSubmissionStateError,
         VerificationRateLimitError,
         SQLAlchemyError,
@@ -174,7 +215,7 @@ def submit_verification(
 def resubmit_verification(
     request_id: Annotated[int, Path(gt=0)],
     request: VerificationResubmissionRequest,
-    current_landlord: User = Depends(landlord_dependency),
+    current_landlord: User = Depends(verification_user_dependency),
     service: TrustVerificationService = Depends(
         get_trust_verification_service,
     ),
@@ -187,11 +228,50 @@ def resubmit_verification(
         )
     except (
         VerificationRequestNotFoundError,
+        VerificationRoleError,
         VerificationSubmissionStateError,
         VerificationRateLimitError,
         SQLAlchemyError,
     ) as exc:
         _raise_http_error(exc, request_id)
+
+
+@router.post(
+    "/users/me/trust-verifications/{request_id}/evidence",
+    response_model=AdminVerificationEvidenceResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_verification_evidence(
+    request_id: Annotated[int, Path(gt=0)],
+    document: UploadFile,
+    current_user: User = Depends(verification_user_dependency),
+    service: TrustVerificationService = Depends(
+        get_trust_verification_service,
+    ),
+) -> AdminVerificationEvidenceResponse:
+    try:
+        content = await document.read(MAX_EVIDENCE_UPLOAD_BYTES + 1)
+        if len(content) > MAX_EVIDENCE_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Verification documents must be 10 MB or smaller.",
+            )
+        return service.add_evidence(
+            request_id,
+            current_user.user_id,
+            content,
+            document.content_type or "",
+        )
+    except (
+        VerificationEvidenceError,
+        VerificationRequestNotFoundError,
+        VerificationSubmissionStateError,
+        SQLAlchemyError,
+        RuntimeError,
+    ) as exc:
+        _raise_http_error(exc, request_id)
+    finally:
+        await document.close()
 
 
 @router.get(
@@ -203,7 +283,7 @@ def list_admin_verifications(
         VerificationStatus | None,
         Query(alias="status"),
     ] = None,
-    current_admin: User = Depends(admin_dependency),
+    current_admin: User = Depends(admin_review_dependency),
     service: TrustVerificationService = Depends(
         get_trust_verification_service,
     ),
@@ -215,12 +295,70 @@ def list_admin_verifications(
 
 
 @router.get(
+    "/admin/trust-verifications/{request_id}/evidence",
+    response_model=list[AdminVerificationEvidenceResponse],
+)
+def list_admin_verification_evidence(
+    request_id: Annotated[int, Path(gt=0)],
+    current_admin: User = Depends(admin_evidence_dependency),
+    service: TrustVerificationService = Depends(
+        get_trust_verification_service,
+    ),
+) -> list[AdminVerificationEvidenceResponse]:
+    try:
+        return service.list_evidence_for_admin(
+            request_id,
+            current_admin.user_id,
+        )
+    except (VerificationRequestNotFoundError, SQLAlchemyError) as exc:
+        _raise_http_error(exc, request_id)
+
+
+@router.get(
+    "/admin/trust-verifications/{request_id}/evidence/{evidence_id}",
+)
+def download_admin_verification_evidence(
+    request_id: Annotated[int, Path(gt=0)],
+    evidence_id: Annotated[int, Path(gt=0)],
+    current_admin: User = Depends(admin_evidence_dependency),
+    service: TrustVerificationService = Depends(
+        get_trust_verification_service,
+    ),
+) -> Response:
+    try:
+        content, _content_type = service.download_evidence_for_admin(
+            request_id,
+            evidence_id,
+            current_admin.user_id,
+        )
+    except (VerificationRequestNotFoundError, SQLAlchemyError) as exc:
+        _raise_http_error(exc, request_id)
+    except RuntimeError as exc:
+        logger.exception("Verification evidence could not be decrypted")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Verification evidence is temporarily unavailable.",
+        ) from exc
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": (
+                f'attachment; filename="verification-evidence-{evidence_id}.bin"'
+            ),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get(
     "/admin/trust-verifications/{request_id}/history",
     response_model=list[VerificationHistoryResponse],
 )
 def get_verification_history(
     request_id: Annotated[int, Path(gt=0)],
-    current_admin: User = Depends(admin_dependency),
+    current_admin: User = Depends(admin_review_dependency),
     service: TrustVerificationService = Depends(
         get_trust_verification_service,
     ),
@@ -241,7 +379,7 @@ def get_verification_history(
 def decide_verification(
     request_id: Annotated[int, Path(gt=0)],
     request: VerificationDecisionRequest,
-    current_admin: User = Depends(admin_dependency),
+    current_admin: User = Depends(admin_review_dependency),
     service: TrustVerificationService = Depends(
         get_trust_verification_service,
     ),
@@ -255,6 +393,7 @@ def decide_verification(
     except (
         VerificationRequestNotFoundError,
         VerificationSubmissionStateError,
+        VerificationEvidenceError,
         SQLAlchemyError,
     ) as exc:
         _raise_http_error(exc, request_id)

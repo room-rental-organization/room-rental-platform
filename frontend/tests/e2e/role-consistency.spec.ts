@@ -71,6 +71,7 @@ test("landlord and tenant see the same room name and accepted enquiry response",
   await enquiry.getByRole("button", { name: "Accept enquiry", exact: true }).click();
   await expect(enquiry.locator(".listing-status")).toHaveText("Accepted");
   await signIn(page, "tenant");
+  await page.goto("/tenant?view=activity");
   const request = page.locator(".tenant-request-item").filter({ has: page.getByRole("link", { name: "Garden room", exact: true }) });
   await expect(request.getByText("Accepted", { exact: true })).toBeVisible();
   await request.getByRole("link", { name: "Open messages", exact: true }).click();

@@ -6,10 +6,11 @@ from unittest.mock import ANY, Mock, call, patch
 
 from app.models.area import Area
 from app.models.listing import Listing
-from app.models.rental_interest import RentalInterestOpportunity
+from app.models.rental_interest import RentalInterest, RentalInterestOpportunity
 from app.models.rental_interest_notification import (
     RentalInterestNotification,
 )
+from app.models.notification_preference import NotificationPreference
 from app.models.whatsapp import WhatsAppContact
 from app.schemas.rental_interest import (
     InterestOpportunityRequest,
@@ -31,6 +32,7 @@ class RentalInterestServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
         self.db.get.return_value = None
+        self.db.scalar.return_value = None
         self.service = RentalInterestService.__new__(RentalInterestService)
         self.service._db = self.db
         self.service._expiry_days = 90
@@ -84,6 +86,39 @@ class RentalInterestServiceTests(unittest.TestCase):
             monthly_budget=Decimal("5000.00"),
             preferred_room_type="single_room",
         )
+
+    def test_disabled_rental_interest_channels_create_no_notification(self) -> None:
+        self.db.scalar.side_effect = [
+            NotificationPreference(
+                user_id=8,
+                event_category="rental_interest_updates",
+                channel="in_app",
+                enabled=False,
+            ),
+            NotificationPreference(
+                user_id=8,
+                event_category="rental_interest_updates",
+                channel="whatsapp",
+                enabled=False,
+            ),
+        ]
+        interest = RentalInterest(
+            interest_id=42,
+            tenant_id=6,
+            opportunity=self.opportunity,
+            status="active",
+        )
+
+        self.service._queue_notification(
+            recipient_user_id=8,
+            interest=interest,
+            history_id=70,
+            event_type="interest_registered",
+            title="New tenant interest",
+            body="A tenant registered interest.",
+        )
+
+        self.db.add.assert_not_called()
 
     def test_create_interest_uses_server_identity_and_initial_status(self) -> None:
         result = self.service.create_interest(

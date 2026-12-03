@@ -7,7 +7,9 @@ from app.core.config import get_settings
 
 
 class WhatsAppProviderError(Exception):
-    pass
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class WhatsAppCloudAPI:
@@ -85,8 +87,12 @@ class WhatsAppCloudAPI:
         try:
             with urlopen(request, timeout=10) as response:
                 body = json.loads(response.read())
+        except HTTPError as exc:
+            raise WhatsAppProviderError(
+                "WhatsApp message could not be delivered.",
+                retryable=exc.code == 429 or 500 <= exc.code <= 599,
+            ) from exc
         except (
-            HTTPError,
             URLError,
             TimeoutError,
             UnicodeDecodeError,

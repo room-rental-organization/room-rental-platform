@@ -1,17 +1,29 @@
 from datetime import datetime
 from typing import Literal
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.contact_request import ContactRequest
+from app.models.vacancy import Vacancy
+from app.models.vacancy_match_exposure import VacancyMatchExposure
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.contact_request_repository import (
     ContactRequestRepository,
 )
 from app.repositories.listing_repository import ListingRepository
+from app.repositories.vacancy_repository import VacancyRepository
 from app.services.listing_service import ListingService
+from app.services.notification_outbox_service import (
+    NotificationOutboxService,
+)
+from app.services.security_audit_service import record_security_audit
+from app.services.trust_verification_service import (
+    TrustVerificationService,
+    VerificationRequiredError,
+)
 
 
 ContactRequestDecision = Literal["approved", "rejected", "cancelled"]
@@ -37,6 +49,14 @@ class ContactRequestDuplicateError(Exception):
     pass
 
 
+class ContactRequestVerificationRequiredError(Exception):
+    pass
+
+
+class ContactRequestMatchAttributionError(Exception):
+    pass
+
+
 class ContactRequestService:
     PENDING_STATUS = "pending"
     LANDLORD_DECISIONS = {"approved", "rejected"}
@@ -48,11 +68,15 @@ class ContactRequestService:
         self._conversations = ConversationRepository(db)
         self._listings = ListingRepository(db)
         self._leads = LeadRepository(db)
+        self._vacancies = VacancyRepository(db)
+        self._notification_outbox = NotificationOutboxService(db)
+        self._verification = TrustVerificationService(db)
 
     def create_request(
         self,
         tenant_id: int,
         listing_id: int,
+        match_exposure_id: int | None = None,
     ) -> ContactRequest:
         public_listing = ListingService(self._listings).get_public_listing(
             listing_id
@@ -71,6 +95,10 @@ class ContactRequestService:
             raise ContactRequestForbiddenError(
                 "You cannot contact your own listing.",
             )
+        try:
+            self._verification.require_tenant_enquiry_verification(tenant_id)
+        except VerificationRequiredError as exc:
+            raise ContactRequestVerificationRequiredError(str(exc)) from exc
         if (
             self._requests.get_pending_for_tenant_listing(
                 tenant_id,
@@ -78,17 +106,62 @@ class ContactRequestService:
             )
             is not None
         ):
+            self._record_duplicate_attempt(tenant_id, listing_id)
             raise ContactRequestDuplicateError(
                 "You already have a pending enquiry for this listing.",
             )
 
+        vacancy = self._vacancies.get_open_for_listing(listing_id)
+        exposure = None
+        if match_exposure_id is not None:
+            exposure = self._db.get(
+                VacancyMatchExposure,
+                match_exposure_id,
+            )
+            exposure_vacancy = (
+                self._db.get(Vacancy, exposure.vacancy_id)
+                if exposure is not None
+                else None
+            )
+            if (
+                exposure is None
+                or exposure.tenant_id != tenant_id
+                or exposure.exposed_at > datetime.now()
+                or exposure_vacancy is None
+                or exposure_vacancy.listing_id != listing_id
+            ):
+                raise ContactRequestMatchAttributionError(
+                    "The match attribution is invalid for this enquiry.",
+                )
+            if self._db.scalar(
+                select(ContactRequest.request_id).where(
+                    ContactRequest.match_exposure_id
+                    == exposure.exposure_id,
+                ),
+            ) is not None:
+                raise ContactRequestMatchAttributionError(
+                    "The match attribution has already been used.",
+                )
         contact_request = ContactRequest(
             listing_id=listing_id,
+            vacancy_id=vacancy.vacancy_id if vacancy is not None else None,
             tenant_id=tenant_id,
             status=self.PENDING_STATUS,
+            match_exposure_id=(
+                exposure.exposure_id if exposure is not None else None
+            ),
         )
         try:
             self._requests.add(contact_request)
+            history = self._requests.add_history(
+                contact_request,
+                from_status=None,
+                to_status=self.PENDING_STATUS,
+                actor_user_id=tenant_id,
+            )
+            self._notification_outbox.enqueue_enquiry_update(
+                history.history_id,
+            )
             self._conversations.create_for_contact_request(
                 contact_request.request_id,
                 tenant_id,
@@ -100,6 +173,16 @@ class ContactRequestService:
                 landlord_id=listing.landlord_id,
                 listing_id=listing_id,
                 created_at=contact_request.requested_at or datetime.now(),
+                vacancy_id=contact_request.vacancy_id,
+            )
+            record_security_audit(
+                self._db,
+                actor_user_id=tenant_id,
+                actor_role="tenant",
+                action_type="contact_request.created",
+                resource_type="listing",
+                resource_id=listing_id,
+                monitor_abuse=True,
             )
             self._db.commit()
         except IntegrityError as exc:
@@ -111,6 +194,7 @@ class ContactRequestService:
                 )
                 is not None
             ):
+                self._record_duplicate_attempt(tenant_id, listing_id)
                 raise ContactRequestDuplicateError(
                     "You already have a pending enquiry for this listing.",
                 ) from exc
@@ -120,6 +204,28 @@ class ContactRequestService:
             raise
 
         return contact_request
+
+    def _record_duplicate_attempt(
+        self,
+        tenant_id: int,
+        listing_id: int,
+    ) -> None:
+        try:
+            record_security_audit(
+                self._db,
+                actor_user_id=tenant_id,
+                actor_role="tenant",
+                action_type="contact_request.duplicate_attempt",
+                resource_type="listing",
+                resource_id=listing_id,
+                outcome="failed",
+                reason="A duplicate pending enquiry was attempted.",
+                monitor_abuse=True,
+            )
+            self._db.commit()
+        except SQLAlchemyError:
+            self._db.rollback()
+            raise
 
     def list_for_tenant(self, tenant_id: int) -> list[ContactRequest]:
         return self._requests.list_for_tenant(tenant_id)
@@ -168,6 +274,15 @@ class ContactRequestService:
 
         contact_request.status = new_status
         try:
+            history = self._requests.add_history(
+                contact_request,
+                from_status=self.PENDING_STATUS,
+                to_status=new_status,
+                actor_user_id=actor_id,
+            )
+            self._notification_outbox.enqueue_enquiry_update(
+                history.history_id,
+            )
             self._db.commit()
         except SQLAlchemyError:
             self._db.rollback()

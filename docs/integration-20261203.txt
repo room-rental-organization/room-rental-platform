@@ -1,0 +1,495 @@
+Integration record: 2026-12-03
+Current branch: feature/authentication
+Current commit: 87d153944b87407b16f4c84c45da781bdd6b813b
+Incoming branch: origin/feature/listing-api
+Incoming commit: 32af7fd0c2537123aed0d1a07e347ad7a2697561
+Merge base: a00f742e37e2e3d407b6b96074dcf496759cf8e7
+Backup: backup/authentication-before-listing-api-20261203
+Working tree before integration: clean; no new stash required.
+Existing optimization stash retained unchanged.
+
+Current-branch changes to preserve:
+- Email verification, SMTP recovery, one-use token hashes, auth-version revocation, request limits.
+- Public SQL pagination, bounded TTL response cache and post-commit invalidation; TanStack Query and private-session isolation.
+- Owner-only landlord trust access, consistent role workspaces, styled links, map fixes and browser tests.
+- Active Azure workflows and archived obsolete deployment workflow.
+
+Incoming features:
+- Vacancy lifecycle, tenant rental profiles and matching.
+- Notification outbox, delivery preferences, scheduling and worker operations.
+- Granular admin permissions, account moderation, security audit, abuse indicators and support cases.
+- Expanded verification/evidence protection and aggregate analytics.
+- Frontend feature panels and Vitest tests; 22 additional migration files.
+
+Integration risks identified before merge:
+- Duplicate Alembic revision 20261127_26: retain the real auth migration; remove empty incoming bridge.
+- Public read cache SQL must mirror restored-moderation and vacancy eligibility; invalidate on vacancy changes.
+- Combine account suspension/permissions/auditing with existing verified-email and revoked-token checks.
+- Preserve auth routes and private-query cache boundaries while adding new frontend navigation/resources.
+- New verification gates, admin permission grants, evidence encryption and worker setup affect rollout and test fixtures.
+
+Full current-branch changed-file inventory since merge base:
+.github/archived-workflows/feature-authentication_room-rental.yml
+.github/workflows/azure-static-web-apps-calm-moss-008358b1e.yml
+.github/workflows/feature-authentication_room-rental-api.yml
+.gitignore
+README.md
+backend/.env.example
+backend/app/api/auth_limits.py
+backend/app/api/dependencies.py
+backend/app/api/v1/endpoints/auth.py
+backend/app/api/v1/endpoints/listings.py
+backend/app/api/v1/endpoints/rental_interests.py
+backend/app/api/v1/endpoints/trust_verification.py
+backend/app/core/config.py
+backend/app/core/query_metrics.py
+backend/app/core/security.py
+backend/app/db/session.py
+backend/app/main.py
+backend/app/models/account_token.py
+backend/app/models/contact_request.py
+backend/app/models/lead.py
+backend/app/models/user.py
+backend/app/repositories/account_token_repository.py
+backend/app/repositories/contact_request_repository.py
+backend/app/repositories/listing_repository.py
+backend/app/repositories/rental_interest_repository.py
+backend/app/schemas/auth.py
+backend/app/schemas/contact_request.py
+backend/app/schemas/lead.py
+backend/app/schemas/listing.py
+backend/app/schemas/public_listing_page.py
+backend/app/services/account_email.py
+backend/app/services/account_security_service.py
+backend/app/services/auth_service.py
+backend/app/services/landlord_dashboard_service.py
+backend/app/services/listing_service.py
+backend/app/services/public_cache.py
+backend/app/services/public_listing_reads.py
+backend/app/services/rental_interest_service.py
+backend/app/services/saved_listing_service.py
+backend/app/services/trust_verification_service.py
+backend/migrations/versions/20261127_26_account_email_security.py
+backend/tests/seed_frontend_e2e.py
+backend/tests/serve_test_mail.py
+backend/tests/test_account_security.py
+backend/tests/test_auth_endpoints.py
+backend/tests/test_contact_request_endpoints.py
+backend/tests/test_lead_service.py
+backend/tests/test_public_cache.py
+backend/tests/test_public_listing_reads.py
+backend/tests/test_rental_interest_service.py
+backend/tests/test_trust_verification_endpoints.py
+backend/tests/test_trust_verification_service.py
+frontend/package-lock.json
+frontend/package.json
+frontend/playwright.config.mjs
+frontend/src/App.tsx
+frontend/src/api.ts
+frontend/src/components/AppLink.tsx
+frontend/src/components/GoogleAddressSearch.tsx
+frontend/src/components/ListingCard.tsx
+frontend/src/components/ListingResultsMap.tsx
+frontend/src/components/RoomMap.tsx
+frontend/src/components/WorkspaceChrome.css
+frontend/src/components/WorkspaceChrome.tsx
+frontend/src/features/rentals/BusinessPanel.tsx
+frontend/src/features/rentals/LeadPanel.tsx
+frontend/src/features/rentals/VerificationPanel.tsx
+frontend/src/features/rentals/WorkspacePage.tsx
+frontend/src/features/rentals/api.ts
+frontend/src/features/rentals/rentals.css
+frontend/src/features/rentals/shared.tsx
+frontend/src/features/rentals/workflow.ts
+frontend/src/links.css
+frontend/src/main.tsx
+frontend/src/pages/AccountSecurityPage.css
+frontend/src/pages/AccountSecurityPage.tsx
+frontend/src/pages/AdminModerationDashboardPage.tsx
+frontend/src/pages/AdminReportsPage.tsx
+frontend/src/pages/ConversationsPage.tsx
+frontend/src/pages/DashboardPage.tsx
+frontend/src/pages/LandlordDashboardPage.tsx
+frontend/src/pages/ListingDetailsPage.tsx
+frontend/src/pages/ListingsPage.tsx
+frontend/src/pages/TenantReportsPage.tsx
+frontend/src/queries/publicListings.ts
+frontend/src/queries/resources.ts
+frontend/src/queryClient.ts
+frontend/src/types/listing.ts
+frontend/staticwebapp.config.json
+frontend/tests/e2e/account-security.spec.ts
+frontend/tests/e2e/data-fetching.spec.ts
+frontend/tests/e2e/rental-workflows.spec.ts
+frontend/tests/e2e/role-consistency.spec.ts
+
+Full incoming changed-file inventory since merge base:
+backend/.env.example
+backend/app/api/dependencies.py
+backend/app/api/v1/endpoints/abuse_support.py
+backend/app/api/v1/endpoints/admin.py
+backend/app/api/v1/endpoints/auth.py
+backend/app/api/v1/endpoints/contact_requests.py
+backend/app/api/v1/endpoints/landlord_listings.py
+backend/app/api/v1/endpoints/leads.py
+backend/app/api/v1/endpoints/notification_operations.py
+backend/app/api/v1/endpoints/rental_interest_notifications.py
+backend/app/api/v1/endpoints/reporting.py
+backend/app/api/v1/endpoints/tenant_rental_profiles.py
+backend/app/api/v1/endpoints/trust_verification.py
+backend/app/api/v1/endpoints/vacancies.py
+backend/app/api/v1/router.py
+backend/app/core/admin_permissions.py
+backend/app/core/config.py
+backend/app/core/request_context.py
+backend/app/core/vacancy_matching_rules.py
+backend/app/core/verification_evidence.py
+backend/app/jobs/expire_rental_interests.py
+backend/app/jobs/expire_vacancies.py
+backend/app/jobs/expire_verifications.py
+backend/app/jobs/process_notifications.py
+backend/app/main.py
+backend/app/models/abuse_indicator.py
+backend/app/models/account_moderation.py
+backend/app/models/admin_permission.py
+backend/app/models/contact_request.py
+backend/app/models/lead.py
+backend/app/models/listing.py
+backend/app/models/listing_moderation.py
+backend/app/models/notification_delivery_settings.py
+backend/app/models/notification_digest_item.py
+backend/app/models/notification_outbox_event.py
+backend/app/models/notification_preference.py
+backend/app/models/notification_worker_heartbeat.py
+backend/app/models/rental_interest_notification.py
+backend/app/models/report.py
+backend/app/models/saved_listing.py
+backend/app/models/saved_search.py
+backend/app/models/security_audit.py
+backend/app/models/support_case.py
+backend/app/models/tenant_rental_profile.py
+backend/app/models/trust_verification.py
+backend/app/models/user.py
+backend/app/models/vacancy.py
+backend/app/models/vacancy_match_exposure.py
+backend/app/repositories/area_repository.py
+backend/app/repositories/assistant_repository.py
+backend/app/repositories/contact_request_repository.py
+backend/app/repositories/lead_repository.py
+backend/app/repositories/listing_repository.py
+backend/app/repositories/rental_interest_notification_repository.py
+backend/app/repositories/report_repository.py
+backend/app/repositories/tenant_rental_profile_repository.py
+backend/app/repositories/trust_verification_repository.py
+backend/app/repositories/vacancy_matching_repository.py
+backend/app/repositories/vacancy_repository.py
+backend/app/schemas/abuse.py
+backend/app/schemas/account_moderation.py
+backend/app/schemas/admin.py
+backend/app/schemas/admin_operations.py
+backend/app/schemas/contact_request.py
+backend/app/schemas/landlord_performance_analytics.py
+backend/app/schemas/lead.py
+backend/app/schemas/listing_moderation.py
+backend/app/schemas/marketplace_analytics.py
+backend/app/schemas/notification_operations.py
+backend/app/schemas/rental_interest_notification.py
+backend/app/schemas/report.py
+backend/app/schemas/support.py
+backend/app/schemas/tenant_journey_analytics.py
+backend/app/schemas/tenant_rental_profile.py
+backend/app/schemas/trust_verification.py
+backend/app/schemas/vacancy.py
+backend/app/schemas/vacancy_matching.py
+backend/app/services/abuse_indicator_service.py
+backend/app/services/abuse_monitoring_service.py
+backend/app/services/account_moderation_service.py
+backend/app/services/admin_operations_service.py
+backend/app/services/admin_permission_service.py
+backend/app/services/auth_service.py
+backend/app/services/contact_request_service.py
+backend/app/services/conversation_service.py
+backend/app/services/landlord_listing_service.py
+backend/app/services/landlord_performance_analytics_service.py
+backend/app/services/lead_service.py
+backend/app/services/listing_moderation_service.py
+backend/app/services/listing_service.py
+backend/app/services/marketplace_analytics_service.py
+backend/app/services/notification_operations_service.py
+backend/app/services/notification_outbox_service.py
+backend/app/services/notification_preference_service.py
+backend/app/services/notification_schedule_service.py
+backend/app/services/notification_worker.py
+backend/app/services/rental_interest_notification_service.py
+backend/app/services/rental_interest_service.py
+backend/app/services/report_service.py
+backend/app/services/role_service.py
+backend/app/services/saved_search_alert_service.py
+backend/app/services/saved_search_service.py
+backend/app/services/security_audit_query_service.py
+backend/app/services/security_audit_service.py
+backend/app/services/support_case_service.py
+backend/app/services/tenant_journey_analytics_service.py
+backend/app/services/tenant_rental_profile_service.py
+backend/app/services/trust_verification_service.py
+backend/app/services/user_service.py
+backend/app/services/vacancy_matching_service.py
+backend/app/services/vacancy_service.py
+backend/app/services/whatsapp_provider.py
+backend/app/services/whatsapp_service.py
+backend/migrations/versions/20261124_26_room_vacancy_foundation.py
+backend/migrations/versions/20261127_26_deployed_revision_bridge.py
+backend/migrations/versions/20261201_01_link_vacancies_to_enquiries.py
+backend/migrations/versions/20261201_02_vacancy_lifecycle_event_history.py
+backend/migrations/versions/20261201_03_tenant_rental_profiles.py
+backend/migrations/versions/20261201_04_matching_query_indexes.py
+backend/migrations/versions/20261201_05_notification_outbox.py
+backend/migrations/versions/20261201_06_notification_delivery_attempts.py
+backend/migrations/versions/20261201_07_notification_domain_events.py
+backend/migrations/versions/20261201_08_notification_worker_heartbeat.py
+backend/migrations/versions/20261201_09_notification_delivery_channels.py
+backend/migrations/versions/20261201_10_user_notification_preferences.py
+backend/migrations/versions/20261201_11_scheduled_alerts_and_operations.py
+backend/migrations/versions/20261202_01_merge_deployed_and_local_heads.py
+backend/migrations/versions/20261202_02_verification_evidence_and_tenant_identity.py
+backend/migrations/versions/20261202_03_reporting_and_moderation_lifecycles.py
+backend/migrations/versions/20261202_04_admin_permissions.py
+backend/migrations/versions/20261202_05_security_audit_events.py
+backend/migrations/versions/20261202_06_abuse_monitoring_support_cases.py
+backend/migrations/versions/20261203_01_marketplace_analytics.py
+backend/migrations/versions/20261203_02_landlord_performance_indexes.py
+backend/migrations/versions/20261203_03_tenant_journey_analytics_indexes.py
+backend/tests/test_abuse_support_workflows.py
+backend/tests/test_account_moderation_service.py
+backend/tests/test_admin_endpoints.py
+backend/tests/test_admin_operations_service.py
+backend/tests/test_admin_permission_service.py
+backend/tests/test_auth_endpoints.py
+backend/tests/test_auth_service.py
+backend/tests/test_contact_request_endpoints.py
+backend/tests/test_contact_request_model.py
+backend/tests/test_contact_request_service.py
+backend/tests/test_conversation_service.py
+backend/tests/test_landlord_listing_endpoints.py
+backend/tests/test_landlord_listing_service.py
+backend/tests/test_landlord_performance_analytics_service.py
+backend/tests/test_lead_endpoints.py
+backend/tests/test_lead_service.py
+backend/tests/test_listing_moderation_service.py
+backend/tests/test_listing_service.py
+backend/tests/test_marketplace_analytics_service.py
+backend/tests/test_migration_revision_bridge.py
+backend/tests/test_notification_channel_migration.py
+backend/tests/test_notification_delivery_migration.py
+backend/tests/test_notification_domain_event_migration.py
+backend/tests/test_notification_operations_endpoints.py
+backend/tests/test_notification_operations_service.py
+backend/tests/test_notification_outbox_migration.py
+backend/tests/test_notification_outbox_service.py
+backend/tests/test_notification_preference_endpoints.py
+backend/tests/test_notification_preference_service.py
+backend/tests/test_notification_preferences_migration.py
+backend/tests/test_notification_schedule_service.py
+backend/tests/test_notification_worker.py
+backend/tests/test_notification_worker_migration.py
+backend/tests/test_ready_to_move_discovery.py
+backend/tests/test_ready_to_move_discovery_endpoints.py
+backend/tests/test_rental_interest_notification_endpoints.py
+backend/tests/test_rental_interest_notification_service.py
+backend/tests/test_rental_interest_service.py
+backend/tests/test_report_repository.py
+backend/tests/test_report_service.py
+backend/tests/test_reporting_endpoints.py
+backend/tests/test_role_service.py
+backend/tests/test_saved_search_alert_service.py
+backend/tests/test_saved_search_service.py
+backend/tests/test_scheduled_alerts_migration.py
+backend/tests/test_security_audit.py
+backend/tests/test_security_middleware.py
+backend/tests/test_suspended_account_dependencies.py
+backend/tests/test_tenant_journey_analytics_service.py
+backend/tests/test_tenant_rental_profile_endpoints.py
+backend/tests/test_tenant_rental_profile_migration.py
+backend/tests/test_tenant_rental_profile_model.py
+backend/tests/test_tenant_rental_profile_service.py
+backend/tests/test_trust_verification_endpoints.py
+backend/tests/test_trust_verification_service.py
+backend/tests/test_user_service.py
+backend/tests/test_vacancy_completion.py
+backend/tests/test_vacancy_endpoints.py
+backend/tests/test_vacancy_event_history.py
+backend/tests/test_vacancy_matching_migration.py
+backend/tests/test_vacancy_matching_service.py
+backend/tests/test_vacancy_migration.py
+backend/tests/test_vacancy_model.py
+backend/tests/test_vacancy_service.py
+backend/tests/test_verification_evidence.py
+backend/tests/test_whatsapp_provider.py
+backend/tests/test_whatsapp_service.py
+docs/abuse-monitoring-support.md
+docs/architecture-phase0-audit.md
+docs/architecture.md
+docs/phase-10-lead-conversion-progress.md
+docs/phase-5-landlord-dashboard-progress.md
+docs/phase-6-admin-operations-progress.md
+docs/phase-7-reporting-progress.md
+docs/security-controls.md
+docs/trust-verification-progress.md
+frontend/package-lock.json
+frontend/package.json
+frontend/src/App.tsx
+frontend/src/api.abuse-support.test.ts
+frontend/src/api.admin-audit.test.ts
+frontend/src/api.landlord-performance-analytics.test.ts
+frontend/src/api.notifications.test.ts
+frontend/src/api.reports.test.ts
+frontend/src/api.tenant-journey-analytics.test.ts
+frontend/src/api.tenant-rental-profile.test.ts
+frontend/src/api.ts
+frontend/src/api.vacancy.test.ts
+frontend/src/components/AdminNotificationOperationsPanel.css
+frontend/src/components/AdminNotificationOperationsPanel.tsx
+frontend/src/components/LandlordLeadsPanel.tsx
+frontend/src/components/LandlordPerformanceAnalyticsPanel.css
+frontend/src/components/LandlordPerformanceAnalyticsPanel.test.tsx
+frontend/src/components/LandlordPerformanceAnalyticsPanel.tsx
+frontend/src/components/LandlordVacancyManagementPanel.test.tsx
+frontend/src/components/LandlordVacancyManagementPanel.tsx
+frontend/src/components/NotificationPreferencesPanel.css
+frontend/src/components/NotificationPreferencesPanel.test.tsx
+frontend/src/components/NotificationPreferencesPanel.tsx
+frontend/src/components/RentalInterestNotificationsPanel.tsx
+frontend/src/components/RentalInterestPanels.css
+frontend/src/components/TenantLeadsPanel.tsx
+frontend/src/components/TenantRentalProfilePage.css
+frontend/src/components/TenantRentalProfilePage.test.tsx
+frontend/src/components/TenantRentalProfilePage.tsx
+frontend/src/components/TrustStatusLabel.css
+frontend/src/components/TrustStatusLabel.test.tsx
+frontend/src/components/TrustStatusLabel.tsx
+frontend/src/modern.css
+frontend/src/pages/AdminAbuseIndicatorsPage.tsx
+frontend/src/pages/AdminAuditEventsPage.tsx
+frontend/src/pages/AdminLeadDisputesPage.tsx
+frontend/src/pages/AdminMarketplaceAnalyticsPage.css
+frontend/src/pages/AdminMarketplaceAnalyticsPage.tsx
+frontend/src/pages/AdminModerationDashboardPage.tsx
+frontend/src/pages/AdminOperationsDashboardPage.css
+frontend/src/pages/AdminOperationsDashboardPage.tsx
+frontend/src/pages/AdminReportsPage.tsx
+frontend/src/pages/AdminSupportCasesPage.tsx
+frontend/src/pages/AdminTrustDashboardPage.tsx
+frontend/src/pages/AdminUsersPage.css
+frontend/src/pages/AdminUsersPage.tsx
+frontend/src/pages/AdminVacanciesPage.css
+frontend/src/pages/AdminVacanciesPage.tsx
+frontend/src/pages/ConversationsPage.tsx
+frontend/src/pages/DashboardPage.css
+frontend/src/pages/DashboardPage.test.tsx
+frontend/src/pages/DashboardPage.tsx
+frontend/src/pages/LandlordDashboardPage.css
+frontend/src/pages/LandlordDashboardPage.test.tsx
+frontend/src/pages/LandlordDashboardPage.tsx
+frontend/src/pages/LandlordTrustPage.tsx
+frontend/src/pages/ListingDetailsPage.tsx
+frontend/src/pages/SupportCasesPage.tsx
+frontend/src/pages/TenantReportsPage.tsx
+frontend/src/types/listing.ts
+
+Files changed on both branches:
+backend/.env.example
+backend/app/api/dependencies.py
+backend/app/api/v1/endpoints/auth.py
+backend/app/api/v1/endpoints/trust_verification.py
+backend/app/core/config.py
+backend/app/main.py
+backend/app/models/contact_request.py
+backend/app/models/lead.py
+backend/app/models/user.py
+backend/app/repositories/contact_request_repository.py
+backend/app/repositories/listing_repository.py
+backend/app/schemas/contact_request.py
+backend/app/schemas/lead.py
+backend/app/services/auth_service.py
+backend/app/services/listing_service.py
+backend/app/services/rental_interest_service.py
+backend/app/services/trust_verification_service.py
+backend/tests/test_auth_endpoints.py
+backend/tests/test_contact_request_endpoints.py
+backend/tests/test_lead_service.py
+backend/tests/test_rental_interest_service.py
+backend/tests/test_trust_verification_endpoints.py
+backend/tests/test_trust_verification_service.py
+frontend/package-lock.json
+frontend/package.json
+frontend/src/App.tsx
+frontend/src/api.ts
+frontend/src/pages/AdminModerationDashboardPage.tsx
+frontend/src/pages/AdminReportsPage.tsx
+frontend/src/pages/ConversationsPage.tsx
+frontend/src/pages/DashboardPage.tsx
+frontend/src/pages/LandlordDashboardPage.tsx
+frontend/src/pages/ListingDetailsPage.tsx
+frontend/src/pages/TenantReportsPage.tsx
+frontend/src/types/listing.ts
+
+Resolutions and integration changes:
+- Resolved 23 conflicted files, combining incoming functionality with current auth, caching, navigation and privacy rules.
+- Removed incoming empty 20261127_26 bridge; retained unchanged real account-email-security migration.
+- Public listing SQL accepts latest approved/restored decisions and applies incoming vacancy visibility rules.
+- Vacancy ORM writes invalidate public caches only after successful outer commit; frontend vacancy mutations invalidate public queries too.
+- Eager-loaded vacancy relations on full-list compatibility reads to prevent the incoming per-room lazy-query regression.
+- Retained verified-email/auth-version checks, SMTP recovery, account suspension, admin permissions and security audits.
+- Public room pages do not fetch or display landlord trust; authenticated owner-only endpoint and owner workspace summary remain.
+- Integrated document-based verification pages into shared role navigation, including legacy verification URLs.
+- Removed duplicate availability controls and duplicate report-note actions created by overlapping UI changes.
+- Preserved room titles, enquiry conversation deep links, landlord section URLs and older tenant enquiries URL.
+- Connected room-report actions to role-specific routes and preserved tenant notification/profile tabs.
+- Added distinct /admin/lead-disputes route for incoming detailed review without removing legacy lead workspace.
+- Merged TanStack Query/Playwright/Vitest dependencies; isolated Vitest from browser specs and added query/session-aware test setup.
+- Browser fixtures use synthetic approved tenant identity, phone verification and admin permissions; email capture and evidence key remain local-only.
+
+Validation completed:
+- Before merge: 473 non-WhatsApp backend tests and frontend production build passed.
+- After merge: full non-WhatsApp backend suite passed: 789 tests, 19 subtests.
+- Additional migration regression: all 3 migration-chain checks passed, including retention of the real auth revision.
+- Frontend: all 45 Vitest tests passed; npm run build passed; npm install audit reported zero vulnerabilities.
+- Chrome: all 19 end-to-end tests passed from clean local PostgreSQL fixtures.
+  Covered registration/email verification/password recovery, session isolation, bounded/debounced listing reads,
+  enquiries/conversion/disputes, document upload/resubmission/admin review, owner-only trust, reports,
+  narrow-screen layout, role restrictions, persistent navigation and conversation selection.
+- Real PostgreSQL 17 migration test: archived backup branch models created the baseline schema and synthetic records;
+  stamped ONLY that disposable database at 20261127_26, then upgraded with combined migrations to 20261203_03.
+  Verified original users/listings and all three account-email-security columns remained.
+  Never stamped, migrated or connected tests to production.
+- Cache regressions: public page miss remains 3 SELECTs; warm page/detail hit remains 0 SELECTs.
+  New tests cover vacancy upcoming/open/paused visibility after commit and moderation restoration.
+- Browser navigation/local controls: 1 listing-page request, 1 detail request, 2 catalog requests.
+- Git whitespace/conflict-marker checks passed. Existing Azure workflows retained unchanged.
+- WhatsApp delivery tests/external providers excluded per the previous requested scope; no external messages sent.
+- Non-blocking warnings: frontend bundle approximately 677 kB minified; dependency deprecation warnings;
+  Windows test server occasionally logs client disconnect errors during navigation, with all browser assertions passing.
+
+Before any production push/deployment:
+1. Back up the production database and verify its actual current revision. The combined required head is now 20261203_03,
+   not 20261127_26. The active deployment workflow does not automatically run Alembic.
+   Use the intended Azure database environment to run python -m alembic upgrade head, then python -m alembic current,
+   in a coordinated backend deployment window. Do not stamp over missing migrations.
+2. Configure VERIFICATION_EVIDENCE_ENCRYPTION_KEY in Azure backend settings with an independently generated URL-safe
+   base64 encoding of 32 random bytes. Preserve it across restarts/deployments to keep existing evidence decryptable.
+   Keep existing JWT, SMTP, CORS and frontend API settings intact.
+3. Incoming async notifications require running python -m app.jobs.process_notifications in an appropriate existing
+   worker/scheduler arrangement. Maintenance commands are python -m app.jobs.expire_rental_interests,
+   python -m app.jobs.expire_vacancies and python -m app.jobs.expire_verifications.
+   No scheduler or paid cloud infrastructure was added; deploying the web app alone does not start these jobs.
+   Azure F1 sleeping/restarts mean an in-web-process worker is not a reliable continuous scheduler.
+4. New business rules require active tenant phone/identity verification for enquiries and landlord phone/identity/property
+   verification for relevant publishing/vacancy actions. These incoming rules were retained, not bypassed.
+   Migrations bootstrap grants for existing admins; inspect actual grants after migration.
+5. Smoke-test public rooms, sign-in, verification/reset emails, owner trust, listing approval, vacancies and admin access.
+   Local success is evidence of integration correctness, not a guarantee about Azure secrets/providers/runtime availability.
+
+Repository outcome:
+- Merge committed locally on feature/authentication after validation.
+- Pre-merge backup branch and original stash retained.
+- No push, production migration, external delivery or deployment performed.

@@ -99,6 +99,36 @@ class ListingServiceTests(unittest.TestCase):
             [1],
         )
 
+    def test_list_hides_listings_without_an_open_vacancy_history(self) -> None:
+        open_listing = self.make_listing(1)
+        open_listing.vacancies = [SimpleNamespace(status="open")]
+        upcoming_listing = self.make_listing(2)
+        upcoming_listing.vacancies = [SimpleNamespace(status="upcoming")]
+        paused_listing = self.make_listing(3)
+        paused_listing.vacancies = [SimpleNamespace(status="paused")]
+        historical_listing = self.make_listing(4)
+        historical_listing.vacancies = [
+            SimpleNamespace(status="filled"),
+            SimpleNamespace(status="cancelled"),
+            SimpleNamespace(status="expired"),
+        ]
+        self.repository.list_all.return_value = [
+            open_listing,
+            upcoming_listing,
+            paused_listing,
+            historical_listing,
+        ]
+        self.repository.get_latest_moderation_decisions.return_value = {
+            1: "approved",
+            2: "approved",
+            3: "approved",
+            4: "approved",
+        }
+
+        result = self.service.list_public_listings()
+
+        self.assertEqual([listing.listing_id for listing in result], [1])
+
     def test_radius_search_uses_stored_coordinates_without_exposing_them(
         self,
     ) -> None:

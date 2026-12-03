@@ -81,6 +81,18 @@ class LeadStageHistoryResponse(BaseModel):
     note: str | None
 
 
+class LeadDisputeHistoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    history_id: int
+    lead_id: int
+    report_id: int | None
+    actor_user_id: int
+    action: Literal["opened", "resolved", "dismissed"]
+    reason: str | None
+    created_at: datetime
+
+
 class TenantLeadStageHistoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -168,6 +180,7 @@ class AdminLeadDisputeResponse(BaseModel):
     report_created_at: datetime
     history: list[LeadStageHistoryResponse]
     report_history: list[ReportHistoryResponse]
+    dispute_history: list[LeadDisputeHistoryResponse]
 
 
 class LeadStageCounts(BaseModel):

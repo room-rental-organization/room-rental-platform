@@ -2,6 +2,7 @@ import type { Stage } from "./api";
 import type { ContactRequest } from "../../api";
 
 export const enquiryStatusLabels: Record<ContactRequest["status"], string> = {
+  closed: "Closed",
   pending: "Awaiting response",
   approved: "Accepted",
   rejected: "Declined",

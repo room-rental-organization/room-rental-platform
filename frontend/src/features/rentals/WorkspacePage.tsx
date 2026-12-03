@@ -4,10 +4,8 @@ import {
   workspaceLinks,
 } from "../../components/WorkspaceChrome";
 import { AdminDisputesPanel, LeadPanel } from "./LeadPanel";
-import {
-  AdminVerificationPanel,
-  LandlordVerificationPanel,
-} from "./VerificationPanel";
+import LandlordTrustPage from "../../pages/LandlordTrustPage";
+import AdminTrustDashboardPage from "../../pages/AdminTrustDashboardPage";
 import "./rentals.css";
 
 type Role = "landlord" | "tenant" | "admin";
@@ -35,15 +33,16 @@ export default function RentalWorkspacePage({
       role={role}
       currentPath={path}
       title={title}
+      showHeader={!path.endsWith("/verification")}
       profile={profile}
       onNavigate={onNavigate}
       onSignOut={onSignOut}
     >
       {path.endsWith("/verification") ? (
         role === "admin" ? (
-          <AdminVerificationPanel token={token} />
+          <AdminTrustDashboardPage embedded accessToken={token} profile={profile} onBackToDashboard={() => onNavigate("/admin")} />
         ) : (
-          <LandlordVerificationPanel token={token} />
+          <LandlordTrustPage embedded accessToken={token} profile={profile} workspaceRole="landlord" onBackToDashboard={() => onNavigate("/landlord")} />
         )
       ) : path.endsWith("/disputes") ? (
         <AdminDisputesPanel token={token} onNavigate={onNavigate} />

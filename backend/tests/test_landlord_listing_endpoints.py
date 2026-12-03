@@ -10,6 +10,7 @@ from app.api.dependencies import get_current_user
 from app.api.v1.endpoints.landlord_listings import (
     get_landlord_dashboard_service,
     get_landlord_listing_service,
+    get_landlord_performance_analytics_service,
     landlord_dependency,
 )
 from app.api.v1.router import api_router
@@ -18,6 +19,9 @@ from app.models.role import Role
 from app.models.user import User
 from app.schemas.landlord_dashboard import (
     LandlordBusinessDashboardResponse,
+)
+from app.schemas.landlord_performance_analytics import (
+    LandlordPerformanceAnalyticsResponse,
 )
 from app.schemas.listing import LandlordListingResponse
 
@@ -28,6 +32,7 @@ class LandlordListingEndpointTests(unittest.TestCase):
         self.app.include_router(api_router)
         self.service = Mock()
         self.dashboard_service = Mock()
+        self.performance_analytics_service = Mock()
         self.landlord = User(user_id=8)
         self.app.dependency_overrides[get_landlord_listing_service] = (
             lambda: self.service
@@ -35,6 +40,9 @@ class LandlordListingEndpointTests(unittest.TestCase):
         self.app.dependency_overrides[get_landlord_dashboard_service] = (
             lambda: self.dashboard_service
         )
+        self.app.dependency_overrides[
+            get_landlord_performance_analytics_service
+        ] = lambda: self.performance_analytics_service
         self.app.dependency_overrides[landlord_dependency] = (
             lambda: self.landlord
         )
@@ -96,6 +104,103 @@ class LandlordListingEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["total_listings"], 2)
         self.dashboard_service.get_summary.assert_called_once_with(8)
+
+    def test_performance_analytics_uses_authenticated_owner_and_filters(
+        self,
+    ) -> None:
+        self.performance_analytics_service.report.return_value = (
+            LandlordPerformanceAnalyticsResponse.model_validate(
+                {
+                    "as_of": "2026-03-31T12:00:00",
+                    "reporting_period": {
+                        "start_date": "2026-03-01",
+                        "end_date": "2026-03-31",
+                        "start_at": "2026-03-01T00:00:00",
+                        "end_at_exclusive": "2026-04-01T00:00:00",
+                        "grain": "monthly",
+                    },
+                    "scope": {
+                        "scope": "listing",
+                        "listing_id": 12,
+                        "listing_title": "A room",
+                        "scope_note": "Room listing scope.",
+                    },
+                    "metrics": {
+                        "current_open_vacancies": 1,
+                        "upcoming_vacancies": 0,
+                        "filled_vacancies": 0,
+                        "enquiries": 2,
+                        "relevant_vacancies": 1,
+                        "average_enquiries_per_vacancy": 2.0,
+                        "completed_viewings": 1,
+                        "viewing_conversion_rate": 0.5,
+                        "average_time_to_fill_days": None,
+                        "average_enquiry_response_hours": 1.0,
+                        "active_interested_tenants": 1,
+                        "unresolved_enquiries": 1,
+                        "delayed_enquiry_responses": 0,
+                    },
+                    "vacancies": [],
+                    "buckets": [],
+                    "data_quality": {
+                        "enquiries_without_vacancy_link": 0,
+                        "enquiries_without_response_history": 0,
+                        "fills_without_valid_open_history": 0,
+                        "filled_vacancies_without_occupancy": 0,
+                        "preference_limitation_available": False,
+                        "preference_limitation_note": "Not inferred.",
+                    },
+                    "metric_definitions": {},
+                    "insight_rules": {},
+                },
+            )
+        )
+
+        response = self.client.get(
+            "/api/v1/users/me/performance-analytics",
+            params={
+                "start_date": "2026-03-01",
+                "end_date": "2026-03-31",
+                "grain": "monthly",
+                "listing_id": 12,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["scope"]["listing_id"], 12)
+        self.performance_analytics_service.report.assert_called_once_with(
+            8,
+            date(2026, 3, 1),
+            date(2026, 3, 31),
+            "monthly",
+            listing_id=12,
+        )
+
+    def test_tenant_cannot_access_landlord_performance_analytics(self) -> None:
+        self.app.dependency_overrides.pop(landlord_dependency)
+        self.app.dependency_overrides[get_current_user] = lambda: User(
+            user_id=9,
+        )
+        self.app.dependency_overrides[get_db] = lambda: Mock()
+        role_repository = Mock()
+        role_repository.list_for_user.return_value = [
+            Role(role_id=1, name="tenant"),
+        ]
+
+        with patch(
+            "app.api.dependencies.RoleRepository",
+            return_value=role_repository,
+        ):
+            response = self.client.get(
+                "/api/v1/users/me/performance-analytics",
+                params={
+                    "start_date": "2026-03-01",
+                    "end_date": "2026-03-31",
+                },
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.performance_analytics_service.report.assert_not_called()
 
     def test_create_listing_uses_authenticated_landlord_id(self) -> None:
         self.service.create_listing.return_value = self.make_listing()
@@ -205,11 +310,26 @@ class LandlordListingEndpointTests(unittest.TestCase):
 
         response = self.client.post(
             "/api/v1/listings/12/photos",
-            files={"photo": ("room.png", b"test image", "image/png")},
+            files={
+                "photo": (
+                    "room.png",
+                    b"\x89PNG\r\n\x1a\nvalid-signature",
+                    "image/png",
+                ),
+            },
         )
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(self.service.upload_photo.call_args.args[:2], (8, 12))
+
+    def test_upload_photo_rejects_mismatched_file_signature(self) -> None:
+        response = self.client.post(
+            "/api/v1/listings/12/photos",
+            files={"photo": ("room.png", b"not a PNG", "image/png")},
+        )
+
+        self.assertEqual(response.status_code, 415)
+        self.service.upload_photo.assert_not_called()
 
     def test_upload_photo_rejects_unsupported_media_type(self) -> None:
         response = self.client.post(

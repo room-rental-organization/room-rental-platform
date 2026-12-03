@@ -4,10 +4,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from app.models.lead import Lead, LeadStageHistory
+from app.models.lead import Lead, LeadDisputeHistory, LeadStageHistory
 from app.models.listing import Listing
 from app.models.report import Report
 from app.models.user import User
+from app.models.vacancy import Vacancy
 
 
 class LeadRepository:
@@ -22,6 +23,7 @@ class LeadRepository:
         landlord_id: int,
         listing_id: int,
         created_at: datetime,
+        vacancy_id: int | None = None,
     ) -> Lead:
         existing = self.get_by_contact_request(contact_request_id)
         if existing is not None:
@@ -32,6 +34,7 @@ class LeadRepository:
             tenant_id=tenant_id,
             landlord_id=landlord_id,
             listing_id=listing_id,
+            vacancy_id=vacancy_id,
             stage="NEW",
             created_at=created_at,
             updated_at=created_at,
@@ -53,6 +56,27 @@ class LeadRepository:
                 raise
             return existing
         return lead
+
+    def get_by_id(self, lead_id: int, *, for_update: bool = False) -> Lead | None:
+        statement = select(Lead).where(Lead.lead_id == lead_id)
+        if for_update:
+            statement = statement.with_for_update()
+        return self._db.scalar(statement)
+
+    def list_for_vacancy(
+        self,
+        vacancy_id: int,
+        *,
+        for_update: bool = False,
+    ) -> list[Lead]:
+        statement = (
+            select(Lead)
+            .where(Lead.vacancy_id == vacancy_id)
+            .order_by(Lead.created_at, Lead.lead_id)
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return list(self._db.scalars(statement).all())
 
     def get_by_contact_request(
         self,
@@ -166,6 +190,20 @@ class LeadRepository:
     ) -> list[tuple[Lead, Report, str, str, str, str]]:
         tenant = aliased(User)
         landlord = aliased(User)
+        ranked_reports = (
+            select(
+                Report.lead_id,
+                Report.report_id,
+                func.row_number()
+                .over(
+                    partition_by=Report.lead_id,
+                    order_by=(Report.created_at.desc(), Report.report_id.desc()),
+                )
+                .label("report_rank"),
+            )
+            .where(Report.lead_id.is_not(None))
+            .subquery()
+        )
         statement = (
             select(
                 Lead,
@@ -175,13 +213,17 @@ class LeadRepository:
                 Listing.title,
                 Listing.address,
             )
-            .join(Report, Report.lead_id == Lead.lead_id)
+            .join(
+                ranked_reports,
+                (ranked_reports.c.lead_id == Lead.lead_id)
+                & (ranked_reports.c.report_rank == 1),
+            )
+            .join(Report, Report.report_id == ranked_reports.c.report_id)
             .join(tenant, tenant.user_id == Lead.tenant_id)
             .join(landlord, landlord.user_id == Lead.landlord_id)
             .join(Listing, Listing.listing_id == Lead.listing_id)
             .where(
                 Lead.dispute_status == "open",
-                Report.status.in_(("open", "under_review")),
             )
             .order_by(Report.created_at, Report.report_id)
         )
@@ -196,6 +238,42 @@ class LeadRepository:
                 address,
             ) in self._db.execute(statement).all()
         ]
+
+    def add_dispute_history(
+        self,
+        *,
+        lead_id: int,
+        report_id: int | None,
+        actor_user_id: int,
+        action: str,
+        reason: str | None = None,
+        created_at: datetime | None = None,
+    ) -> LeadDisputeHistory:
+        history = LeadDisputeHistory(
+            lead_id=lead_id,
+            report_id=report_id,
+            actor_user_id=actor_user_id,
+            action=action,
+            reason=reason,
+            created_at=created_at or datetime.now(),
+        )
+        self._db.add(history)
+        self._db.flush()
+        return history
+
+    def list_dispute_history(
+        self,
+        lead_id: int,
+    ) -> list[LeadDisputeHistory]:
+        statement = (
+            select(LeadDisputeHistory)
+            .where(LeadDisputeHistory.lead_id == lead_id)
+            .order_by(
+                LeadDisputeHistory.created_at,
+                LeadDisputeHistory.history_id,
+            )
+        )
+        return list(self._db.scalars(statement).all())
 
     def add_history(
         self,

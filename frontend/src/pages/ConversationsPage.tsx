@@ -79,6 +79,7 @@ export default function ConversationsPage({
       ) ?? null,
     [conversations, selectedConversationId],
   );
+  const requestedConversationId = Number(new URLSearchParams(window.location.search).get("conversation_id"));
   const requestedEnquiry = Number(new URLSearchParams(window.location.search).get("request"));
 
   useEffect(() => {
@@ -91,17 +92,13 @@ export default function ConversationsPage({
         const results = await getMyConversations(accessToken);
         if (active) {
           setConversations(results);
-          setSelectedConversationId((current) =>
-            requestedEnquiry > 0
-              ? results.find((conversation) => conversation.contact_request_id === requestedEnquiry)?.conversation_id ?? null
-              : (current !== null &&
-            results.some(
-              (conversation) =>
-                conversation.conversation_id === current,
-            )
-              ? current
-              : (results[0]?.conversation_id ?? null)),
-          );
+          setSelectedConversationId((current) => requestedEnquiry > 0
+            ? results.find(item => item.contact_request_id === requestedEnquiry)?.conversation_id ?? null
+            : requestedConversationId > 0
+              ? results.find(item => item.conversation_id === requestedConversationId)?.conversation_id ?? null
+              : current !== null && results.some(item => item.conversation_id === current)
+                ? current : results[0]?.conversation_id ?? null);
+
         }
       } catch (error: unknown) {
         if (active) {
@@ -122,7 +119,7 @@ export default function ConversationsPage({
     return () => {
       active = false;
     };
-  }, [accessToken, conversationsReloadKey, requestedEnquiry]);
+  }, [accessToken, conversationsReloadKey, requestedEnquiry, requestedConversationId]);
 
   useEffect(() => {
     let active = true;

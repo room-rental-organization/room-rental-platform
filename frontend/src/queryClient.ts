@@ -43,7 +43,7 @@ export function invalidateAfterMutation(path: string, startedGeneration: number)
   if (startedGeneration !== generation) return;
   if (/\/messages|\/notifications|\/whatsapp|\/auth\//.test(path)) return;
   void queryClient.invalidateQueries({ queryKey: ["private"] });
-  if (/\/listings|\/areas|\/amenities|\/interest-opportunities|\/rental-interests|\/assistant/.test(path)) {
+  if (/\/vacancies|\/listings|\/areas|\/amenities|\/interest-opportunities|\/rental-interests|\/assistant/.test(path)) {
     void queryClient.invalidateQueries({ queryKey: ["public"] });
   }
 }

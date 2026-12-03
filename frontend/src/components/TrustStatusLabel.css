@@ -1,0 +1,22 @@
+.trust-status-value {
+  display: inline-flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.trust-status {
+  color: #475569;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.trust-status--verified {
+  color: #166534;
+}
+
+.trust-status-value small {
+  color: #596579;
+  font-size: 0.8rem;
+  font-weight: 400;
+}

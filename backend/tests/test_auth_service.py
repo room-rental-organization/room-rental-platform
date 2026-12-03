@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 from sqlalchemy.exc import IntegrityError
 
 from app.models.role import Role
+from app.models.security_audit import SecurityAuditEvent
+from app.models.tenant_rental_profile import TenantRentalProfile
 from app.models.user import User
 from app.schemas.auth import LoginRequest, RegisterRequest
 from app.services.auth_service import (
@@ -17,6 +19,11 @@ from app.services.auth_service import (
 class AuthServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Mock()
+        monitor_patch = patch(
+            "app.services.abuse_monitoring_service.AbuseMonitoringService.evaluate_event",
+        )
+        monitor_patch.start()
+        self.addCleanup(monitor_patch.stop)
         self.service = AuthService(self.db)
         self.service._users = Mock()
         self.service._roles = Mock()
@@ -52,6 +59,20 @@ class AuthServiceTests(unittest.TestCase):
         hash_password.assert_called_once_with("SecurePassword123")
         self.service._roles.get_by_name.assert_called_once_with("tenant")
         self.service._roles.assign_to_user.assert_called_once_with(42, 3)
+        added_records = [
+            call.args[0] for call in self.db.add.call_args_list
+        ]
+        profile = next(
+            record
+            for record in added_records
+            if isinstance(record, TenantRentalProfile)
+        )
+        self.assertIsInstance(profile, TenantRentalProfile)
+        self.assertEqual(profile.tenant_id, 42)
+        self.assertEqual(profile.participation_status, "inactive")
+        self.assertTrue(
+            any(isinstance(record, SecurityAuditEvent) for record in added_records),
+        )
         self.db.commit.assert_called_once()
         self.db.rollback.assert_not_called()
 
@@ -99,6 +120,9 @@ class AuthServiceTests(unittest.TestCase):
 
         self.service._roles.get_by_name.assert_called_once_with("landlord")
         self.service._roles.assign_to_user.assert_called_once_with(43, 4)
+        audit_event = self.db.add.call_args.args[0]
+        self.assertIsInstance(audit_event, SecurityAuditEvent)
+        self.assertEqual(audit_event.action_type, "account.registered")
         self.db.commit.assert_called_once()
 
     def test_register_rejects_existing_email(self) -> None:

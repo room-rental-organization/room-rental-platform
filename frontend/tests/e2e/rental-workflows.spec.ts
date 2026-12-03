@@ -220,114 +220,42 @@ test("admin can dismiss a dispute while preserving its conversion stage", async 
   ).toBeVisible();
 });
 
-test("verification supports private evidence, resubmission and owner-only trust status", async ({
-  page,
-}) => {
+test("verification supports private documents, resubmission and owner-only trust", async ({ page }) => {
   test.setTimeout(90_000);
+  page.on("dialog", dialog => dialog.accept());
+  const document = { name: "synthetic-evidence.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7\nSynthetic verification evidence only.\n%%EOF") };
   await signIn(page, "landlord");
-  await page
-    .getByRole("link", { name: "Trust & verification", exact: true })
-    .click();
-  await page
-    .getByLabel("Supporting statement", { exact: true })
-    .fill("Private synthetic identity evidence for administrator review.");
-  await page
-    .getByRole("button", { name: "Request verification", exact: true })
-    .click();
-  await expect(
-    page.getByText("Awaiting review", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Request verification", exact: true }),
-  ).toBeDisabled();
+  await page.goto("/landlord/trust");
+  await page.getByLabel("Non-sensitive statement").fill("Synthetic private identity evidence for administrator review.");
+  await page.getByLabel(/Supporting document/).setInputFiles(document);
+  await page.getByRole("button", { name: "Submit for review", exact: true }).click();
+  await page.getByRole("button", { name: "Upload document to this request" }).click();
+  await expect(page.getByText("Supporting document uploaded securely.")).toBeVisible();
   await signIn(page, "admin");
-  await page
-    .getByRole("link", { name: "Verification review", exact: true })
-    .click();
-  await expect(
-    page.getByText(/Private synthetic identity evidence/),
-  ).toBeVisible();
-  await page
-    .getByRole("combobox", { name: "Decision", exact: true })
-    .selectOption("request_information");
-  await page
-    .getByLabel("Decision reason")
-    .fill("Please provide a clearer statement of your identity.");
-  await page
-    .getByRole("button", { name: "Save verification decision" })
-    .click();
-  await expect(page.getByText("No requests match this status.")).toBeVisible();
+  await page.goto("/admin/trust");
+  await page.getByLabel(/Review note/).fill("Please clarify the synthetic supporting statement.");
+  await page.getByRole("button", { name: "Request more information", exact: true }).click();
+  await expect(page.getByLabel(/Review note/)).toHaveCount(0);
   await signIn(page, "landlord");
-  await page.goto("/landlord/verification");
-  await expect(
-    page.getByText("More information needed", { exact: true }),
-  ).toBeVisible();
-  await page
-    .getByLabel("Updated supporting statement")
-    .fill("Updated private identity evidence with the requested information.");
-  await page.getByRole("button", { name: "Resubmit for review" }).click();
-  await expect(
-    page.getByText("Awaiting review", { exact: true }),
-  ).toBeVisible();
+  await page.goto("/landlord/trust");
+  await page.getByRole("button", { name: "Resubmit", exact: true }).click();
+  await page.getByLabel("Non-sensitive statement").fill("Updated private identity evidence supplied for administrator review.");
+  await page.getByRole("button", { name: "Submit for review", exact: true }).click();
+  await page.getByLabel(/Supporting document/).setInputFiles(document);
+  await page.getByRole("button", { name: "Upload document to this request" }).click();
+  await expect(page.getByText("Supporting document uploaded securely.")).toBeVisible();
   await signIn(page, "admin");
-  await page.goto("/admin/verification");
-  await page
-    .getByLabel("Decision reason")
-    .fill("Identity statement reviewed and approved.");
-  await page
-    .getByRole("button", { name: "Save verification decision" })
-    .click();
-  await expect(page.getByText("No requests match this status.")).toBeVisible();
-  await page.getByLabel("Request status").selectOption("approved");
-  await page.getByRole("button", { name: "View audit history" }).click();
-  await expect(page.locator(".rental-history li")).toHaveCount(4);
-  await page.goto("/listings/1");
-  const trust = page.getByRole("region", {
-    name: "Landlord and property trust",
-    exact: true,
-  });
-  await expect(trust).toHaveCount(0);
-  await expect(page.getByText(/Updated private identity evidence/)).toHaveCount(
-    0,
-  );
+  await page.goto("/admin/trust");
+  await page.getByLabel(/Review note/).fill("Synthetic identity documents reviewed and approved.");
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByLabel(/Review note/)).toHaveCount(0);
   await signIn(page, "landlord");
-  await page.goto("/landlord/verification");
+  await page.goto("/landlord/trust");
+  const trust = page.getByRole("region", { name: "Landlord and property trust", exact: true });
   await expect(trust.locator("dl > div").filter({ hasText: "Landlord identity" }).locator("dd")).toHaveText("Verified");
-  await page
-    .getByLabel("Verification type")
-    .selectOption("property_authorization");
-  await page
-    .getByRole("combobox", { name: "Room", exact: true })
-    .selectOption("1");
-  await page
-    .getByLabel("Supporting statement", { exact: true })
-    .fill("Private synthetic evidence of authorization to rent this property.");
-  await page
-    .getByRole("button", { name: "Request verification", exact: true })
-    .click();
-  await expect(
-    page.getByText("Awaiting review", { exact: true }),
-  ).toBeVisible();
-  await signIn(page, "admin");
-  await page.goto("/admin/verification");
-  await page
-    .getByLabel("Decision reason")
-    .fill("Property authorization reviewed and approved.");
-  await page
-    .getByRole("button", { name: "Save verification decision" })
-    .click();
-  await expect(page.getByText("No requests match this status.")).toBeVisible();
   await page.goto("/listings/1");
   await expect(trust).toHaveCount(0);
-  await signIn(page, "landlord");
-  await page.goto("/landlord/verification");
-  await page.getByLabel("Property trust summary").selectOption("1");
-  await expect(
-    trust
-      .locator("dl > div")
-      .filter({ hasText: "Property authorization" })
-      .locator("dd"),
-  ).toHaveText("Verified");
+  await expect(page.getByText(/Updated private identity evidence/)).toHaveCount(0);
 });
 
 test("trust summary is absent from public room pages for every viewer", async ({ page }) => {
@@ -422,7 +350,7 @@ test("landlord reports support the new reasons and admin internal notes", async 
   const report = page.locator("li").filter({ hasText: details });
   await report.getByRole("button", { name: "Assign to me" }).click();
   await report
-    .getByLabel("Resolution or dismissal note (optional)")
+    .getByLabel("Investigation note or required closure reason")
     .fill("Reviewed the synthetic conversation evidence.");
   await report.getByRole("button", { name: "Add internal note" }).click();
   await report

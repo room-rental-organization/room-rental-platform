@@ -1,12 +1,14 @@
 import unittest
+from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from app.models.amenity import Amenity
 from app.models.listing import Listing
-from app.models.saved_listing import ListingAlertDelivery
+from app.models.notification_outbox_event import NotificationOutboxEvent
 from app.models.saved_search import SavedSearch
+from app.models.vacancy import Vacancy
 from app.services.saved_search_alert_service import SavedSearchAlertService
 
 
@@ -54,85 +56,78 @@ class SavedSearchAlertServiceTests(unittest.TestCase):
             SavedSearchAlertService._matches(search, self.make_listing()),
         )
 
-    def test_only_active_listings_are_sent_to_matcher(self) -> None:
-        service = SavedSearchAlertService.__new__(SavedSearchAlertService)
-        service._db = Mock()
+    def test_only_active_listings_are_enqueued(self) -> None:
+        db = Mock()
+        service = SavedSearchAlertService(db)
 
         service.notify_for_approved_listing(self.make_listing(status="pending"))
 
-        service._db.scalars.assert_not_called()
+        db.add.assert_not_called()
+        db.commit.assert_not_called()
 
-    def test_sends_one_alert_for_multiple_matching_searches(self) -> None:
+    def test_approval_is_enqueued_without_synchronous_delivery(self) -> None:
+        db = Mock()
+        service = SavedSearchAlertService(db)
+
+        service.notify_for_approved_listing(self.make_listing())
+
+        event = db.add.call_args.args[0]
+        self.assertIsInstance(event, NotificationOutboxEvent)
+        self.assertEqual(event.event_type, "listing_approved")
+        self.assertEqual(event.listing_id, 12)
+        self.assertEqual(event.status, "pending")
+        db.commit.assert_not_called()
+
+    def test_matching_opted_in_searches_return_deduplicated_tenant_ids(
+        self,
+    ) -> None:
+        timestamp = datetime(2026, 11, 12, 12)
         search = self.make_search(
+            tenant_id=6,
             location="Rosebank",
             alerts_enabled=True,
+            alerts_opted_in_at=datetime(2026, 11, 1),
         )
         matching_search = self.make_search(
             tenant_id=6,
             location="Johannesburg",
             alerts_enabled=True,
-        )
-        contact = SimpleNamespace(
-            user_id=6,
-            encrypted_phone="encrypted",
+            alerts_opted_in_at=datetime(2026, 11, 2),
         )
         db = Mock()
-        db.scalars.side_effect = [
-            Mock(all=Mock(return_value=[search, matching_search])),
-            Mock(all=Mock(return_value=[contact])),
+        db.scalars.return_value.yield_per.return_value = [
+            search,
+            matching_search,
         ]
-        db.scalar.return_value = None
-        provider = Mock()
-        provider.send_template.return_value = "provider-message-id"
-        service = SavedSearchAlertService(db, provider)
+        service = SavedSearchAlertService(db)
 
-        with (
-            patch(
-                "app.services.saved_search_alert_service.decrypt_phone_number",
-                return_value="+27123456789",
-            ),
-            patch(
-                "app.services.saved_search_alert_service.get_settings",
-                return_value=SimpleNamespace(
-                    whatsapp_room_alert_template_name="room_alert",
-                ),
-            ),
-        ):
-            service.notify_for_approved_listing(self.make_listing())
+        tenant_ids = service.matching_tenant_ids(
+            self.make_listing(),
+            event_created_at=timestamp,
+        )
 
-        provider.send_template.assert_called_once()
-        delivery = db.add.call_args.args[0]
-        self.assertIsInstance(delivery, ListingAlertDelivery)
-        self.assertEqual(delivery.status, "sent")
-        self.assertEqual(delivery.provider_message_id, "provider-message-id")
-        self.assertEqual(db.commit.call_count, 2)
+        self.assertEqual(tenant_ids, [6])
 
-    def test_existing_delivery_prevents_duplicate_alert(self) -> None:
+    def test_vacancy_search_matching_uses_vacancy_rent(self) -> None:
         search = self.make_search(
+            saved_search_id=9,
             location="Rosebank",
+            maximum_rent=Decimal("4000.00"),
             alerts_enabled=True,
-        )
-        contact = SimpleNamespace(
-            user_id=6,
-            encrypted_phone="encrypted",
+            alerts_opted_in_at=datetime(2026, 11, 1),
         )
         db = Mock()
-        db.scalars.side_effect = [
-            Mock(all=Mock(return_value=[search])),
-            Mock(all=Mock(return_value=[contact])),
-        ]
-        db.scalar.return_value = ListingAlertDelivery(
-            tenant_id=6,
-            listing_id=12,
-            status="sent",
+        db.scalars.return_value.yield_per.return_value = [search]
+        service = SavedSearchAlertService(db)
+        vacancy = Vacancy(monthly_rent=Decimal("3500.00"))
+
+        search_ids = service.matching_search_ids_for_vacancy(
+            vacancy,
+            self.make_listing(),
+            event_created_at=datetime(2026, 12, 1),
         )
-        provider = Mock()
-        service = SavedSearchAlertService(db, provider)
 
-        service.notify_for_approved_listing(self.make_listing())
-
-        provider.send_template.assert_not_called()
-        db.add.assert_not_called()
+        self.assertEqual(search_ids, [search.saved_search_id])
 
 
 if __name__ == "__main__":

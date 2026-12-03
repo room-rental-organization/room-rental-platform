@@ -82,12 +82,12 @@ export interface VerificationHistory {
   note: string | null;
   created_at: string;
 }
-export type TrustStatus = "verified" | "under_review" | "unverified";
+export type TrustStatus = "verified" | "under_review" | "unverified" | "expired" | "rejected";
 export interface PublicTrust {
   phone_verified: boolean;
   identity_status: TrustStatus;
   property_authorization_status: TrustStatus;
-  listing_verification_status: TrustStatus;
+  listing_moderation_status?: string | null;
   active_listing_count: number;
   account_created_at: string;
 }

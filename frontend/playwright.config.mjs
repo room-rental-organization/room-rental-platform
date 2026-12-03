@@ -56,6 +56,7 @@ export default defineConfig({
         SMTP_FROM_EMAIL: "noreply@example.com",
         FRONTEND_PUBLIC_URL: "http://127.0.0.1:5187",
         AUTH_RATE_LIMIT_ENABLED: "false",
+        VERIFICATION_EVIDENCE_ENCRYPTION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       },
     },
     {

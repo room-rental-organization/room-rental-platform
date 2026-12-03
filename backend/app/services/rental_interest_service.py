@@ -10,6 +10,7 @@ from app.models.amenity import Amenity
 from app.models.listing import Listing
 from app.models.rental_interest import RentalInterest, RentalInterestOpportunity
 from app.models.rental_interest_notification import (
+    NotificationDeliveryAttempt,
     RentalInterestNotification,
 )
 from app.models.whatsapp import WhatsAppContact
@@ -28,6 +29,9 @@ from app.schemas.rental_interest import (
     RentalInterestLandlordResponse,
     RentalInterestStatusHistoryResponse,
     RentalInterestTenantResponse,
+)
+from app.services.notification_preference_service import (
+    NotificationPreferenceService,
 )
 
 
@@ -857,25 +861,63 @@ class RentalInterestService:
         title: str,
         body: str,
     ) -> None:
+        now = self._now()
+        in_app_enabled = NotificationPreferenceService.channel_is_enabled(
+            self._db,
+            user_id=recipient_user_id,
+            event_category="rental_interest_updates",
+            channel="in_app",
+            event_created_at=now,
+        )
+        whatsapp_preference_enabled = (
+            NotificationPreferenceService.channel_is_enabled(
+                self._db,
+                user_id=recipient_user_id,
+                event_category="rental_interest_updates",
+                channel="whatsapp",
+                event_created_at=now,
+            )
+        )
         contact = self._db.get(WhatsAppContact, recipient_user_id)
         whatsapp_delivery_status = (
-            "pending" if self._whatsapp_is_enabled(contact) else "skipped"
+            "pending"
+            if (
+                whatsapp_preference_enabled
+                and self._whatsapp_is_enabled(contact)
+            )
+            else "skipped"
         )
-        self._db.add(
-            RentalInterestNotification(
-                recipient_user_id=recipient_user_id,
-                interest_id=interest.interest_id,
-                listing_id=interest.opportunity.listing_id,
-                event_key=(
-                    f"rental-interest:{interest.interest_id}:"
-                    f"history:{history_id}"
-                ),
-                event_type=event_type,
-                title=redact_phone_numbers(title),
-                body=redact_phone_numbers(body),
-                whatsapp_delivery_status=whatsapp_delivery_status,
+        if not in_app_enabled and whatsapp_delivery_status == "skipped":
+            return
+        notification = RentalInterestNotification(
+            recipient_user_id=recipient_user_id,
+            interest_id=interest.interest_id,
+            listing_id=interest.opportunity.listing_id,
+            event_key=(
+                f"rental-interest:{interest.interest_id}:"
+                f"history:{history_id}"
             ),
+            event_type=event_type,
+            notification_type="rental_interest",
+            title=redact_phone_numbers(title),
+            body=redact_phone_numbers(body),
+            status=(
+                "pending"
+                if whatsapp_delivery_status == "pending"
+                else "sent"
+            ),
+            in_app_visible=in_app_enabled,
+            whatsapp_delivery_status=whatsapp_delivery_status,
         )
+        if in_app_enabled:
+            notification.delivery_attempts.append(
+                NotificationDeliveryAttempt(
+                    channel="in_app",
+                    attempt_number=1,
+                    outcome="success",
+                ),
+            )
+        self._db.add(notification)
 
     @staticmethod
     def _whatsapp_is_enabled(contact: WhatsAppContact | None) -> bool:

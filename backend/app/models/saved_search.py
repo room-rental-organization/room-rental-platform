@@ -10,9 +10,11 @@ from sqlalchemy import (
     ForeignKey,
     Identity,
     Index,
+    Index,
     Numeric,
     String,
     Table,
+    text,
     func,
 )
 from sqlalchemy.dialects.postgresql import ENUM
@@ -65,6 +67,13 @@ class SavedSearch(Base):
             name="saved_searches_rent_range_check",
         ),
         Index("ix_saved_searches_tenant_id", "tenant_id"),
+        Index(
+            "saved_searches_enabled_alerts_optin_idx",
+            "alerts_enabled",
+            "alerts_opted_in_at",
+            postgresql_where=text("alerts_enabled IS TRUE"),
+            sqlite_where=text("alerts_enabled = 1"),
+        ),
     )
 
     saved_search_id: Mapped[int] = mapped_column(

@@ -65,10 +65,13 @@ class AssistantRepository:
         reason: str | None,
     ) -> AssistantConversation:
         approved = decision == "approved"
+        corrections_requested = decision == "correction_requested"
         notification = {
-            "kind": (
-                "listing_approved" if approved else "listing_rejected"
-            ),
+            "kind": "listing_approved"
+            if approved
+            else "listing_corrections_requested"
+            if corrections_requested
+            else "listing_rejected",
             "listing_id": listing_id,
             "listing_title": listing_title,
             "reason": reason,
@@ -79,6 +82,13 @@ class AssistantRepository:
                 "approved by the admin team and is now live on Room Rentals."
             )
             if approved
+            else (
+                f'Your listing "{listing_title}" needs corrections before '
+                "it can be published. Reason from the admin team: "
+                f"{reason or 'No reason was provided.'} Update your listing "
+                "from your landlord dashboard and resubmit it for review."
+            )
+            if corrections_requested
             else (
                 f'Your listing "{listing_title}" was not approved and has '
                 "been returned to drafts. Reason from the admin team: "

@@ -129,6 +129,35 @@ class PublicReadTests(unittest.TestCase):
         assert self.detail(12) is None
         assert 12 not in [item.listing_id for item in self.page().items]
 
+    def test_vacancy_lifecycle_invalidates_cached_visibility_after_commit(self):
+        from app.models.vacancy import Vacancy
+        self.detail(12)
+        vacancy = Vacancy(listing_id=12, availability_date=datetime.now().date(),
+                          monthly_rent=4200, status='upcoming')
+        self.session.add(vacancy)
+        self.session.flush()
+        # Uncommitted writes cannot evict responses seen by other requests.
+        assert self.detail(12) is not None
+        self.session.commit()
+        assert self.detail(12) is None
+        assert 12 not in [item.listing_id for item in self.page().items]
+        vacancy.status = 'open'
+        self.session.commit()
+        assert self.detail(12) is not None
+        assert 12 in [item.listing_id for item in self.page().items]
+        vacancy.status = 'paused'
+        self.session.commit()
+        assert self.detail(12) is None
+
+    def test_restored_listing_returns_to_cached_public_results(self):
+        self.fixture.repository.add_moderation_decision(12, 1, 'flagged', 'Review')
+        self.session.commit()
+        assert self.detail(12) is None
+        self.fixture.repository.add_moderation_decision(12, 1, 'restored', 'Resolved')
+        self.session.commit()
+        assert self.detail(12) is not None
+        assert 12 in [item.listing_id for item in self.page().items]
+
     def test_saved_listing_batch_has_constant_query_count(self):
         with Session(self.fixture.engine) as session:
             result = SavedListingService(session).list_for_tenant(1)
@@ -227,7 +256,7 @@ class PublicReadTests(unittest.TestCase):
                       after_page=after_page, after_rows=len(page.items), page_hit=page_hit,
                       before_detail=before_detail, detail_miss=detail_miss, detail_hit=detail_hit,
                       before_saved=before_saved, after_saved=after_saved)
-        assert counts == dict(before_page=4, before_rows=12, after_page=3, after_rows=8,
-                              page_hit=0, before_detail=4, detail_miss=3, detail_hit=0,
-                              before_saved=25, after_saved=4)
+        assert counts == dict(before_page=5, before_rows=12, after_page=3, after_rows=8,
+                              page_hit=0, before_detail=5, detail_miss=3, detail_hit=0,
+                              before_saved=31, after_saved=4)
         print('\nSynthetic SQLite query comparison: ' + json.dumps(counts, sort_keys=True))

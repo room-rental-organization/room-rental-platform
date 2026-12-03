@@ -1,0 +1,133 @@
+.admin-vacancies-page {
+  background: #f7f8fa;
+  border: 1px solid #e3e7ed;
+  border-radius: 14px;
+  display: grid;
+  gap: 18px;
+  margin: 0 auto;
+  max-width: 1150px;
+  padding: 24px;
+  width: 100%;
+}
+
+.admin-vacancies-header {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.admin-vacancies-header h1 {
+  margin: 4px 0;
+}
+
+.admin-vacancies-header > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-vacancy-filters {
+  align-items: end;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(240px, 1fr) minmax(170px, 260px) auto;
+}
+
+.admin-vacancy-filters label {
+  display: grid;
+  gap: 6px;
+}
+
+.admin-vacancy-list {
+  display: grid;
+  gap: 14px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.admin-vacancy-card {
+  background: #fff;
+  border: 1px solid #e3e7ed;
+  border-radius: 12px;
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+}
+
+.admin-vacancy-card header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.admin-vacancy-card h2 {
+  font-size: 1.15rem;
+  margin: 0;
+}
+
+.admin-vacancy-card header p {
+  color: #53636b;
+  margin: 6px 0 0;
+}
+
+.admin-vacancy-details {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  margin: 0;
+}
+
+.admin-vacancy-details dt {
+  color: #53636b;
+  font-size: 0.85rem;
+}
+
+.admin-vacancy-details dd {
+  margin: 4px 0 0;
+}
+
+.vacancy-state {
+  background: #e7eef5;
+  border-radius: 99px;
+  color: #24485e;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 6px 10px;
+  text-transform: capitalize;
+}
+
+.vacancy-open {
+  background: #e4f2eb;
+  color: #15583b;
+}
+
+.vacancy-cancelled,
+.vacancy-expired {
+  background: #fce8e7;
+  color: #8d2923;
+}
+
+.admin-vacancy-events {
+  border-top: 1px solid #e3e7ed;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 0 0 24px;
+}
+
+@media (max-width: 720px) {
+  .admin-vacancy-filters {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .admin-vacancies-page {
+    padding: 16px;
+  }
+}

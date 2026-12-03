@@ -19,6 +19,9 @@ class ContactRequestResponse(BaseModel):
         default=None,
         validation_alias=AliasChoices("listing_title", AliasPath("listing", "title")),
     )
+    vacancy_id: int | None = None
+    closure_reason: str | None = None
+    closed_at: datetime | None = None
 
 
 class LandlordContactRequestResponse(ContactRequestResponse):

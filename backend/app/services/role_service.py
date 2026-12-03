@@ -3,8 +3,10 @@ import logging
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.models.account_moderation import AdminRoleAssignmentHistory
 from app.repositories.role_repository import RoleRepository
 from app.repositories.user_repository import UserRepository
+from app.services.security_audit_service import record_security_audit
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,7 @@ class RoleService:
         self,
         target_user_id: int,
         granted_by_user_id: int,
+        reason: str,
     ) -> bool:
         if self._users.get_by_id(target_user_id) is None:
             raise UserNotFoundError("User does not exist.")
@@ -44,8 +47,32 @@ class RoleService:
         if any(role.name == self.LANDLORD_ROLE for role in current_roles):
             return False
 
+        normalized_reason = reason.strip()
+        if not normalized_reason:
+            raise RoleConfigurationError(
+                "A reason is required for administrator role assignments.",
+            )
         try:
             self._roles.assign_to_user(target_user_id, landlord_role.role_id)
+            self._db.add(
+                AdminRoleAssignmentHistory(
+                    target_user_id=target_user_id,
+                    actor_user_id=granted_by_user_id,
+                    role_name=self.LANDLORD_ROLE,
+                    action="granted",
+                    reason=normalized_reason,
+                ),
+            )
+            record_security_audit(
+                self._db,
+                actor_user_id=granted_by_user_id,
+                actor_role="admin",
+                action_type="account.role_granted",
+                resource_type="user",
+                resource_id=target_user_id,
+                reason="Role change reason is retained in role history.",
+                monitor_abuse=True,
+            )
             self._db.commit()
         except IntegrityError as exc:
             self._db.rollback()
