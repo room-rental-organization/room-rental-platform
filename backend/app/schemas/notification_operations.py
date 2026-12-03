@@ -29,6 +29,7 @@ class NotificationWorkerMetricsResponse(BaseModel):
     processing_notifications: int
     failed_notifications: int
     oldest_due_at: datetime | None
+    oldest_due_age_seconds: int | None = Field(default=None, ge=0)
     workers: list[NotificationWorkerInstanceResponse]
     pending_notifications: int = 0
     successfully_delivered_notifications: int = 0
@@ -41,6 +42,9 @@ class NotificationWorkerMetricsResponse(BaseModel):
     pending_outbox_events: int = 0
     processing_outbox_events: int = 0
     failed_outbox_events: int = 0
+    stuck_processing_notifications: int = Field(default=0, ge=0)
+    failed_delivery_attempts_15m: int = Field(default=0, ge=0)
+    delivery_attempts_15m: int = Field(default=0, ge=0)
 
 
 class NotificationChannelPerformanceResponse(BaseModel):

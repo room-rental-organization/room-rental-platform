@@ -26,6 +26,8 @@ type MapCoordinates = {
   longitude: number;
 };
 
+const LISTINGS_PAGE_SIZE = 50;
+
 function getAvailabilityDateFromSearch(search: string): string {
   const value = new URLSearchParams(search).get("availableBy") ?? "";
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
@@ -178,6 +180,12 @@ export default function ListingsPage({
   const [mapLocationError, setMapLocationError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMoreListings, setHasMoreListings] = useState(false);
+  const [nextListingsOffset, setNextListingsOffset] = useState(0);
+  const [baseListingsHasMore, setBaseListingsHasMore] = useState(false);
+  const [baseListingsOffset, setBaseListingsOffset] = useState(0);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [isSavingSearch, setIsSavingSearch] = useState(false);
   const [enableWhatsAppAlerts, setEnableWhatsAppAlerts] = useState(false);
@@ -192,7 +200,15 @@ export default function ListingsPage({
 
     try {
       const [listingsResponse, areasResponse, amenitiesPayload] = await Promise.all([
-        fetch(buildApiUrl("/api/v1/listings"), { signal }),
+        fetch(
+          buildApiUrl(
+            `/api/v1/listings?${new URLSearchParams({
+              limit: String(LISTINGS_PAGE_SIZE),
+              offset: "0",
+            }).toString()}`,
+          ),
+          { signal },
+        ),
         fetch(buildApiUrl("/api/v1/areas"), { signal }),
         getAmenities(signal),
       ]);
@@ -222,6 +238,13 @@ export default function ListingsPage({
       }
 
       setListings(listingsPayload);
+      setNextListingsOffset(listingsPayload.length);
+      const baseHasMore =
+        listingsResponse.headers.get("X-Has-More") === "true";
+      setBaseListingsHasMore(baseHasMore);
+      setBaseListingsOffset(listingsPayload.length);
+      setHasMoreListings(baseHasMore);
+      setLoadMoreError(null);
       setAreas(areasPayload);
       setAmenities(amenitiesPayload);
       setListingMapLocations(
@@ -262,6 +285,90 @@ export default function ListingsPage({
     }
   }, []);
 
+  const loadMoreListings = useCallback(async () => {
+    if (isLoadingMore || !hasMoreListings) {
+      return;
+    }
+
+    const params = new URLSearchParams({
+      limit: String(LISTINGS_PAGE_SIZE),
+      offset: String(nextListingsOffset),
+    });
+    if (searchCenter !== null) {
+      params.set("latitude", String(searchCenter.latitude));
+      params.set("longitude", String(searchCenter.longitude));
+      params.set("radius_km", String(radius));
+    }
+    setIsLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const response = await fetch(
+        buildApiUrl(`/api/v1/listings?${params.toString()}`),
+      );
+      if (!response.ok) {
+        throw new Error(`Listings request failed with status ${response.status}`);
+      }
+      const payload: unknown = await response.json();
+      if (!Array.isArray(payload) || !payload.every(isListing)) {
+        throw new Error("The listings response has an unexpected format.");
+      }
+      setListings((current) => {
+        const existingIds = new Set(
+          current.map((listing) => listing.listing_id),
+        );
+        return [
+          ...current,
+          ...payload.filter((listing) => !existingIds.has(listing.listing_id)),
+        ];
+      });
+      setNextListingsOffset((offset) => offset + payload.length);
+      const hasMore = response.headers.get("X-Has-More") === "true";
+      if (searchCenter === null) {
+        setBaseListingsOffset((offset) => offset + payload.length);
+        setBaseListingsHasMore(hasMore);
+      }
+      if (searchCenter !== null) {
+        setRadiusMatchedListingIds((current) => {
+          const next = new Set(current ?? []);
+          for (const listing of payload) {
+            next.add(listing.listing_id);
+          }
+          return next;
+        });
+        setListingMapLocations((current) => {
+          const next = new Map(current);
+          for (const listing of payload) {
+            if (
+              typeof listing.approximate_latitude === "number" &&
+              typeof listing.approximate_longitude === "number"
+            ) {
+              next.set(listing.listing_id, {
+                latitude: listing.approximate_latitude,
+                longitude: listing.approximate_longitude,
+              });
+            }
+          }
+          return next;
+        });
+      }
+      setHasMoreListings(hasMore);
+    } catch (requestError: unknown) {
+      setLoadMoreError(
+        requestError instanceof Error
+          ? requestError.message
+          : "More rooms could not be loaded.",
+      );
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }, [
+    hasMoreListings,
+    isLoadingMore,
+    nextListingsOffset,
+    radius,
+    searchCenter,
+  ]);
+
   useEffect(() => {
     const controller = new AbortController();
     void loadListings(controller.signal);
@@ -274,6 +381,8 @@ export default function ListingsPage({
       setRadiusMatchedListingIds(null);
       setIsSearchingRadius(false);
       setRadiusSearchError(null);
+      setHasMoreListings(baseListingsHasMore);
+      setNextListingsOffset(baseListingsOffset);
       return;
     }
 
@@ -282,10 +391,14 @@ export default function ListingsPage({
       latitude: String(searchCenter.latitude),
       longitude: String(searchCenter.longitude),
       radius_km: String(radius),
+      limit: String(LISTINGS_PAGE_SIZE),
+      offset: "0",
     });
     setRadiusMatchedListingIds(null);
     setIsSearchingRadius(true);
     setRadiusSearchError(null);
+    setHasMoreListings(false);
+    setNextListingsOffset(0);
 
     async function searchWithinRadius(): Promise<void> {
       try {
@@ -315,6 +428,21 @@ export default function ListingsPage({
         setRadiusMatchedListingIds(
           new Set(payload.map((listing) => listing.listing_id)),
         );
+        setHasMoreListings(
+          response.headers.get("X-Has-More") === "true",
+        );
+        setNextListingsOffset(payload.length);
+        setListings((current) => {
+          const existingIds = new Set(
+            current.map((listing) => listing.listing_id),
+          );
+          return [
+            ...current,
+            ...payload.filter(
+              (listing) => !existingIds.has(listing.listing_id),
+            ),
+          ];
+        });
         setListingMapLocations((current) => {
           const next = new Map(current);
           for (const listing of payload) {
@@ -339,6 +467,7 @@ export default function ListingsPage({
               ? searchError.message
               : "Radius search could not be completed.",
           );
+          setHasMoreListings(false);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -349,7 +478,13 @@ export default function ListingsPage({
 
     void searchWithinRadius();
     return () => controller.abort();
-  }, [radius, radiusSearchRetryKey, searchCenter]);
+  }, [
+    baseListingsHasMore,
+    baseListingsOffset,
+    radius,
+    radiusSearchRetryKey,
+    searchCenter,
+  ]);
 
   useEffect(() => {
     mapLocationAttemptedIds.current.clear();
@@ -967,6 +1102,23 @@ export default function ListingsPage({
             />
           </>
         )}
+        {!isLoading &&
+          !error &&
+          hasMoreListings && (
+            <div style={{ margin: "24px 0", textAlign: "center" }}>
+              {loadMoreError !== null && (
+                <p role="alert">{loadMoreError}</p>
+              )}
+              <button
+                className="secondary-button"
+                disabled={isLoadingMore}
+                onClick={() => void loadMoreListings()}
+                type="button"
+              >
+                {isLoadingMore ? "Loading rooms…" : "Load more rooms"}
+              </button>
+            </div>
+          )}
       <footer className="marketplace-footer"><span className="modern-brand"><span>R</span> Room Rentals</span><p>Find a place for your next chapter.</p><AppLink href="/register" onNavigate={onNavigate}>Have a room to rent? Get started &rarr;</AppLink></footer>
       </section>
     </main>

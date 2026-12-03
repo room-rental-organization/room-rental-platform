@@ -100,6 +100,16 @@ export default function LandlordPerformanceAnalyticsPanel({
   }
 
   const metrics = report?.metrics;
+  const propertyListings = Array.from(
+    new Map(
+      listings.map((listing) => [
+        listing.google_place_id != null
+          ? `place:${listing.google_place_id}`
+          : `address:${listing.address}`,
+        listing,
+      ]),
+    ).values(),
+  );
 
   return (
     <section
@@ -177,6 +187,32 @@ export default function LandlordPerformanceAnalyticsPanel({
           </select>
         </label>
         <label>
+          Property
+          <select
+            onChange={(event) =>
+              setFilters((current) => {
+                const propertyListingId = event.currentTarget.value;
+                return {
+                  ...current,
+                  listing_id: undefined,
+                  property_listing_id:
+                    propertyListingId === ""
+                      ? undefined
+                      : Number(propertyListingId),
+                };
+              })
+            }
+            value={filters.property_listing_id ?? ""}
+          >
+            <option value="">All my properties</option>
+            {propertyListings.map((listing) => (
+              <option key={listing.listing_id} value={listing.listing_id}>
+                {listing.address}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
           Room listing
           <select
             onChange={(event) =>
@@ -184,6 +220,7 @@ export default function LandlordPerformanceAnalyticsPanel({
                 const listingId = event.currentTarget.value;
                 return {
                   ...current,
+                  property_listing_id: undefined,
                   listing_id:
                     listingId === "" ? undefined : Number(listingId),
                 };
@@ -208,7 +245,9 @@ export default function LandlordPerformanceAnalyticsPanel({
         <p className="landlord-analytics-scope">
           {report.scope.scope === "listing"
             ? `Showing ${report.scope.listing_title ?? "selected listing"}`
-            : "Showing all listings you own"}
+            : report.scope.scope === "property"
+              ? `Showing property at ${report.scope.property_address ?? "selected address"}`
+              : "Showing all listings you own"}
           {" · "}
           {report.reporting_period.start_date} to {report.reporting_period.end_date}
           {" · "}

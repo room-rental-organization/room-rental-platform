@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import cast, func, or_, select, String
@@ -33,8 +34,30 @@ class AdminOperationsService:
     def __init__(self, db: Session) -> None:
         self._db = db
 
-    def overview(self) -> AdminOperationsOverviewResponse:
+    def overview(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> AdminOperationsOverviewResponse:
+        current_time = now or self._now()
         vacancy_counts = self._count_by_status(Vacancy.status, Vacancy)
+        vacancy_alert_counts = self._db.execute(
+            select(
+                select(func.count(Vacancy.vacancy_id))
+                .where(
+                    Vacancy.status == "open",
+                    Vacancy.expires_at.is_not(None),
+                    Vacancy.expires_at <= current_time,
+                )
+                .scalar_subquery(),
+                select(func.count(Vacancy.vacancy_id))
+                .where(
+                    Vacancy.status == "upcoming",
+                    Vacancy.availability_date < current_time.date(),
+                )
+                .scalar_subquery(),
+            ),
+        ).one()
         role_counts = self._role_user_counts()
         moderated_listings = (
             select(ListingModeration.listing_id)
@@ -42,6 +65,7 @@ class AdminOperationsService:
             .subquery()
         )
         return AdminOperationsOverviewResponse(
+            as_of=current_time,
             registered_tenants=role_counts.get("tenant", 0),
             registered_landlords=role_counts.get("landlord", 0),
             active_accounts=self._count(
@@ -55,6 +79,10 @@ class AdminOperationsService:
                 ),
             ),
             open_vacancies=vacancy_counts.get("open", 0),
+            open_vacancies_past_expiration=int(vacancy_alert_counts[0] or 0),
+            upcoming_vacancies_past_availability_date=int(
+                vacancy_alert_counts[1] or 0,
+            ),
             moderated_listings=self._count(
                 select(func.count()).select_from(moderated_listings),
             ),
@@ -96,6 +124,10 @@ class AdminOperationsService:
             support={"available": True},
             recent_activity=self._recent_activity(),
         )
+
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now(timezone.utc).replace(tzinfo=None)
 
     def list_users(
         self,

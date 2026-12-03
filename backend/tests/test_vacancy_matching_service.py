@@ -11,6 +11,7 @@ from app.models.amenity import Amenity
 from app.models.area import Area
 from app.models.listing import Listing
 from app.models.listing_moderation import ListingModeration
+from app.models.matching_execution import MatchingExecution
 from app.models.role import Role
 from app.models.tenant_rental_profile import TenantRentalProfile
 from app.models.user import User
@@ -209,6 +210,45 @@ class VacancyMatchingServiceTests(unittest.TestCase):
             area_id=area_id,
             maximum_rent=maximum_rent,
             room_type=room_type,
+        )
+
+    def test_matching_requests_persist_anonymous_execution_aggregates(
+        self,
+    ) -> None:
+        profile = self.add_profile(1)
+
+        self.find_matches_for_tenant(profile.tenant_id)
+        self.service.find_for_landlord(
+            self.vacancy.vacancy_id,
+            self.landlord.user_id,
+            limit=10,
+            offset=0,
+            today=self.TODAY,
+            now=self.NOW,
+        )
+
+        executions = self.db.scalars(
+            select(MatchingExecution).order_by(
+                MatchingExecution.execution_id,
+            ),
+        ).all()
+        self.assertEqual(
+            [execution.direction for execution in executions],
+            ["tenant_discovery", "landlord_candidates"],
+        )
+        self.assertTrue(
+            all(execution.returned_matches == 1 for execution in executions),
+        )
+        self.assertTrue(
+            all(
+                execution.score_0_20
+                + execution.score_20_40
+                + execution.score_40_60
+                + execution.score_60_80
+                + execution.score_80_100
+                == execution.returned_matches
+                for execution in executions
+            ),
         )
 
     def add_second_listing_and_vacancy(self) -> Vacancy:
@@ -916,8 +956,8 @@ class VacancyMatchingServiceTests(unittest.TestCase):
         self.assertEqual(len(tenant_page.items), 10)
         self.assertEqual(landlord_page.total, 80)
         self.assertEqual(len(landlord_page.items), 10)
-        self.assertLessEqual(tenant_query_count, 11)
-        self.assertLessEqual(landlord_query_count, 10)
+        self.assertLessEqual(tenant_query_count, 12)
+        self.assertLessEqual(landlord_query_count, 11)
         self.assertTrue(query_plans)
         self.assertTrue(
             all(

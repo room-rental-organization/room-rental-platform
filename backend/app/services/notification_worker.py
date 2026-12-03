@@ -1,6 +1,7 @@
 import logging
 import socket
 import threading
+import time
 from datetime import datetime, timezone
 from os import getpid
 from uuid import uuid4
@@ -9,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+from app.core.observability import correlation_scope
 from app.db.session import get_session_factory
 from app.models.notification_worker_heartbeat import (
     NotificationWorkerHeartbeat,
@@ -48,7 +50,13 @@ class NotificationWorker:
     def run(self, stop_event: threading.Event) -> None:
         started_at = self._now()
         self._write_heartbeat("running", started_at=started_at)
-        logger.info("Notification worker started")
+        logger.info(
+            "Notification worker started",
+            extra={
+                "event_name": "notification_worker_started",
+                "worker_id": self.worker_id,
+            },
+        )
         try:
             while not stop_event.is_set():
                 did_work = False
@@ -60,6 +68,11 @@ class NotificationWorker:
                     logger.error(
                         "Notification worker iteration failed (%s)",
                         self._last_error,
+                        extra={
+                            "event_name": "notification_worker_iteration_failed",
+                            "worker_id": self.worker_id,
+                            "failure_type": self._last_error,
+                        },
                     )
 
                 self._write_heartbeat("running", started_at=started_at)
@@ -71,31 +84,72 @@ class NotificationWorker:
                 started_at=started_at,
                 stopped_at=self._now(),
             )
-            logger.info("Notification worker stopped")
+            logger.info(
+                "Notification worker stopped",
+                extra={
+                    "event_name": "notification_worker_stopped",
+                    "worker_id": self.worker_id,
+                },
+            )
 
     def run_once(self) -> bool:
-        with self._session_factory() as db:
-            event_count = NotificationOutboxService(
-                db,
-            ).process_pending_events()
-            if NotificationOutboxService(db).has_due_events():
-                self._processed_events += event_count
-                self._write_heartbeat_with_session(db, "running")
-                return event_count > 0
-            notification_service = NotificationService(db)
-            sent_count = notification_service.deliver_pending_whatsapp()
-            delivery_metrics = notification_service.last_batch_metrics
-            self._processed_events += event_count
-            self._notifications_sent += sent_count
-            self._notifications_failed += delivery_metrics.failed
-            self._notifications_recovered += delivery_metrics.recovered
-            self._write_heartbeat_with_session(db, "running")
-            return bool(
-                event_count
-                or delivery_metrics.claimed
-                or delivery_metrics.recovered
-                or delivery_metrics.failed
+        with correlation_scope():
+            return self._run_once()
+
+    def _run_once(self) -> bool:
+        started_at = time.perf_counter()
+        try:
+            with self._session_factory() as db:
+                event_count = NotificationOutboxService(
+                    db,
+                ).process_pending_events()
+                if NotificationOutboxService(db).has_due_events():
+                    self._processed_events += event_count
+                    self._write_heartbeat_with_session(db, "running")
+                    did_work = event_count > 0
+                else:
+                    notification_service = NotificationService(db)
+                    sent_count = notification_service.deliver_pending_whatsapp()
+                    delivery_metrics = notification_service.last_batch_metrics
+                    self._processed_events += event_count
+                    self._notifications_sent += sent_count
+                    self._notifications_failed += delivery_metrics.failed
+                    self._notifications_recovered += delivery_metrics.recovered
+                    self._write_heartbeat_with_session(db, "running")
+                    did_work = bool(
+                        event_count
+                        or delivery_metrics.claimed
+                        or delivery_metrics.recovered
+                        or delivery_metrics.failed
+                    )
+        except Exception as exc:
+            logger.error(
+                "Notification worker batch failed",
+                extra={
+                    "event_name": "notification_worker_batch_failed",
+                    "worker_id": self.worker_id,
+                    "failure_type": type(exc).__name__,
+                    "duration_ms": round(
+                        (time.perf_counter() - started_at) * 1000,
+                        2,
+                    ),
+                },
             )
+            raise
+
+        logger.info(
+            "Notification worker batch completed",
+            extra={
+                "event_name": "notification_worker_batch_completed",
+                "worker_id": self.worker_id,
+                "duration_ms": round(
+                    (time.perf_counter() - started_at) * 1000,
+                    2,
+                ),
+                "outcome": "worked" if did_work else "idle",
+            },
+        )
+        return did_work
 
     def _write_heartbeat(
         self,

@@ -263,6 +263,14 @@ export default function AdminOperationsDashboardPage({
               value={overview.open_vacancies}
             />
             <SummaryCard
+              label="Open vacancies past expiry"
+              value={overview.open_vacancies_past_expiration}
+            />
+            <SummaryCard
+              label="Upcoming vacancies overdue"
+              value={overview.upcoming_vacancies_past_availability_date}
+            />
+            <SummaryCard
               label="Listings with moderation history"
               value={overview.moderated_listings}
             />

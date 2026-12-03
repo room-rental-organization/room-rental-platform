@@ -54,11 +54,14 @@ class AdminActivityResponse(BaseModel):
 
 
 class AdminOperationsOverviewResponse(BaseModel):
+    as_of: datetime
     registered_tenants: int = Field(ge=0)
     registered_landlords: int = Field(ge=0)
     active_accounts: int = Field(ge=0)
     restricted_accounts: int = Field(ge=0)
     open_vacancies: int = Field(ge=0)
+    open_vacancies_past_expiration: int = Field(default=0, ge=0)
+    upcoming_vacancies_past_availability_date: int = Field(default=0, ge=0)
     moderated_listings: int = Field(ge=0)
     pending_verifications: int = Field(ge=0)
     outstanding_reports: int = Field(ge=0)

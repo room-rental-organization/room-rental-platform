@@ -363,6 +363,69 @@ class LandlordPerformanceAnalyticsServiceTests(unittest.TestCase):
             {10},
         )
 
+    def test_property_filter_groups_owned_room_listings_by_place_id(self) -> None:
+        self.db.query(Listing).filter(Listing.listing_id.in_((10, 11))).update(
+            {Listing.google_place_id: "place-central"},
+            synchronize_session=False,
+        )
+        self.db.query(Listing).filter(Listing.listing_id == 11).update(
+            {Listing.address: "A different formatted address"},
+            synchronize_session=False,
+        )
+        self.db.commit()
+
+        report = self.service.report(
+            1,
+            date(2026, 3, 1),
+            date(2026, 3, 31),
+            "weekly",
+            property_listing_id=10,
+        )
+
+        self.assertEqual(report.scope.scope, "property")
+        self.assertEqual(report.scope.property_address, "1 Main Road")
+        self.assertEqual(
+            {item.listing_id for item in report.vacancies},
+            {10, 11},
+        )
+        self.assertEqual(report.metrics.current_open_vacancies, 2)
+
+    def test_property_filter_falls_back_to_exact_address(self) -> None:
+        report = self.service.report(
+            1,
+            date(2026, 3, 1),
+            date(2026, 3, 31),
+            "weekly",
+            property_listing_id=10,
+        )
+
+        self.assertEqual(
+            {item.listing_id for item in report.vacancies},
+            {10, 11},
+        )
+        self.assertEqual(report.metrics.current_open_vacancies, 2)
+
+    def test_another_landlords_property_cannot_be_requested(self) -> None:
+        with self.assertRaises(LandlordAnalyticsListingNotFoundError):
+            self.service.report(
+                1,
+                date(2026, 3, 1),
+                date(2026, 3, 31),
+                "daily",
+                property_listing_id=20,
+            )
+
+    def test_room_and_property_filters_cannot_be_combined(self) -> None:
+        with self.assertRaises(ValueError):
+            self.service.report(
+                1,
+                date(2026, 3, 1),
+                date(2026, 3, 31),
+                "daily",
+                listing_id=10,
+                property_listing_id=10,
+            )
+
     def test_another_landlords_listing_cannot_be_requested(self) -> None:
         with self.assertRaises(LandlordAnalyticsListingNotFoundError):
             self.service.report(

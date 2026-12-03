@@ -354,6 +354,10 @@ class NotificationService:
                 "%s outcomes were ambiguous",
                 metrics.recovered + metrics.failed,
                 metrics.failed,
+                extra={
+                    "event_name": "notification_delivery_claims_recovered",
+                    "outcome": "ambiguous" if metrics.failed else "recovered",
+                },
             )
 
         for _ in range(limit):
@@ -481,6 +485,12 @@ class NotificationService:
                     "WhatsApp notification %s failed (%s)",
                     notification.notification_id,
                     type(exc).__name__,
+                    extra={
+                        "event_name": "external_provider_failure",
+                        "provider": "whatsapp",
+                        "failure_type": type(exc).__name__,
+                        "outcome": "retrying" if retryable else "failed",
+                    },
                 )
                 continue
 

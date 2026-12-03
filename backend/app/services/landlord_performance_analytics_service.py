@@ -144,8 +144,13 @@ class LandlordPerformanceAnalyticsService:
         grain: LandlordAnalyticsGrain,
         *,
         listing_id: int | None = None,
+        property_listing_id: int | None = None,
         now: datetime | None = None,
     ) -> LandlordPerformanceAnalyticsResponse:
+        if listing_id is not None and property_listing_id is not None:
+            raise LandlordPerformanceRangeError(
+                "Choose either a room listing or a property scope.",
+            )
         if end_date < start_date:
             raise LandlordPerformanceRangeError(
                 "end_date must be on or after start_date.",
@@ -162,7 +167,15 @@ class LandlordPerformanceAnalyticsService:
             landlord_id,
             listing_id,
         )
-        conditions = self._listing_conditions(landlord_id, listing_id)
+        property_group = self._validate_property_scope(
+            landlord_id,
+            property_listing_id,
+        )
+        conditions = self._listing_conditions(
+            landlord_id,
+            listing_id,
+            property_group,
+        )
 
         first_open = self._first_vacancy_event("opened", "first_open_at")
         first_fill = self._first_vacancy_event("filled", "first_fill_at")
@@ -326,12 +339,25 @@ class LandlordPerformanceAnalyticsService:
                 grain=grain,
             ),
             scope=LandlordAnalyticsScope(
-                scope="listing" if listing_id is not None else "landlord",
+                scope=(
+                    "listing"
+                    if listing_id is not None
+                    else "property"
+                    if property_listing_id is not None
+                    else "landlord"
+                ),
                 listing_id=listing_id,
                 listing_title=listing_title,
+                property_address=(
+                    property_group[1] if property_group is not None else None
+                ),
                 scope_note=(
-                    "Property-level filtering uses the selected room listing. "
-                    "The database has no canonical property identifier."
+                    "Property scope groups the landlord's room listings by "
+                    "Google Place ID, falling back to exact stored address."
+                    if property_listing_id is not None
+                    else "Room-listing scope includes only the selected listing."
+                    if listing_id is not None
+                    else "Landlord scope includes only listings you own."
                 ),
             ),
             metrics=LandlordPerformanceMetrics(
@@ -396,14 +422,43 @@ class LandlordPerformanceAnalyticsService:
             raise LandlordAnalyticsListingNotFoundError
         return title
 
+    def _validate_property_scope(
+        self,
+        landlord_id: int,
+        property_listing_id: int | None,
+    ) -> tuple[str | None, str] | None:
+        if property_listing_id is None:
+            return None
+        listing = self._db.execute(
+            select(Listing.google_place_id, Listing.address).where(
+                Listing.listing_id == property_listing_id,
+                Listing.landlord_id == landlord_id,
+            ),
+        ).one_or_none()
+        if listing is None:
+            raise LandlordAnalyticsListingNotFoundError
+        return listing.google_place_id, listing.address
+
     @staticmethod
     def _listing_conditions(
         landlord_id: int,
         listing_id: int | None,
+        property_group: tuple[str | None, str] | None,
     ) -> list[Any]:
         conditions: list[Any] = [Listing.landlord_id == landlord_id]
         if listing_id is not None:
             conditions.append(Listing.listing_id == listing_id)
+        if property_group is not None:
+            place_id, address = property_group
+            if place_id is not None:
+                conditions.append(Listing.google_place_id == place_id)
+            else:
+                conditions.extend(
+                    (
+                        Listing.google_place_id.is_(None),
+                        Listing.address == address,
+                    ),
+                )
         return conditions
 
     def _first_vacancy_event(self, event_type: str, alias: str) -> Any:

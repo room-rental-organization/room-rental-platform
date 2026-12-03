@@ -17,6 +17,7 @@ from app.api.v1.endpoints.admin import (
     get_listing_moderation_service,
     get_security_audit_query_service,
     get_marketplace_analytics_service,
+    get_matching_notification_analytics_service,
     get_tenant_journey_analytics_service,
     operations_read_dependency,
     permissions_manage_dependency,
@@ -30,6 +31,10 @@ from app.repositories.role_repository import RoleRepository
 from app.schemas.listing import ListingResponse
 from app.schemas.listing_moderation import ListingModerationResponse
 from app.schemas.marketplace_analytics import MarketplaceAnalyticsResponse
+from app.schemas.matching_notification_analytics import (
+    AnalyticsConversion,
+    MatchingNotificationAnalyticsResponse,
+)
 from app.schemas.tenant_journey_analytics import (
     TenantJourneyAnalyticsResponse,
 )
@@ -79,6 +84,10 @@ class AdminRoleEndpointTests(unittest.TestCase):
         self.app.dependency_overrides[get_marketplace_analytics_service] = (
             lambda: self.analytics_service
         )
+        self.matching_notification_service = Mock()
+        self.app.dependency_overrides[
+            get_matching_notification_analytics_service
+        ] = lambda: self.matching_notification_service
         self.tenant_journey_service = Mock()
         self.app.dependency_overrides[
             get_tenant_journey_analytics_service
@@ -175,6 +184,8 @@ class AdminRoleEndpointTests(unittest.TestCase):
             metrics={
                 "vacancies_opened": 1,
                 "vacancies_filled": 1,
+                "vacancy_fill_rate_numerator": 1,
+                "vacancy_fill_rate_denominator": 1,
                 "enquiries": 1,
                 "completed_viewings": 0,
                 "average_time_to_fill_days": 2.0,
@@ -344,6 +355,102 @@ class AdminRoleEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.tenant_journey_service.report.assert_not_called()
+
+    @staticmethod
+    def make_matching_notification_analytics() -> MatchingNotificationAnalyticsResponse:
+        conversion = AnalyticsConversion(
+            numerator=0,
+            denominator=0,
+            rate=None,
+            available=True,
+            definition="Cohort conversion.",
+        )
+        return MatchingNotificationAnalyticsResponse(
+            reporting_period={
+                "start_date": date(2026, 1, 1),
+                "end_date": date(2026, 1, 31),
+                "start_at": datetime(2026, 1, 1),
+                "end_at_exclusive": datetime(2026, 2, 1),
+                "grain": "weekly",
+                "as_of": datetime(2026, 2, 1),
+            },
+            matching={
+                "total_matches_generated": 0,
+                "matches_by_score_range": [],
+                "average_compatibility_score": None,
+                "eligible_tenant_candidates": 0,
+                "eligible_vacancy_candidates": 0,
+                "matching_executions": 0,
+                "average_execution_time_ms": None,
+                "currently_stale_matches": 0,
+                "match_to_enquiry": conversion,
+                "match_to_viewing": conversion,
+                "match_to_successful_rental": conversion,
+                "historical_run_metrics_available": False,
+                "historical_run_metrics_limitation": "No historical runs.",
+            },
+            notifications={
+                "notifications_generated": 0,
+                "notifications_processed": 0,
+                "retry_rate": None,
+                "provider_confirmed_whatsapp_deliveries": 0,
+                "provider_confirmed_whatsapp_delivery_rate": None,
+                "notification_to_vacancy_view": conversion,
+                "notification_to_enquiry": conversion,
+                "duplicate_prevention_enforced": True,
+                "duplicate_prevention_mechanism": "Unique event keys.",
+                "duplicate_suppressions_observed": None,
+                "duplicate_suppression_count_available": False,
+                "channels": [],
+            },
+            event_coverage=[],
+        )
+
+    def test_matching_notification_analytics_uses_operations_permission_and_filters(
+        self,
+    ) -> None:
+        self.matching_notification_service.report.return_value = (
+            self.make_matching_notification_analytics()
+        )
+
+        response = self.client.get(
+            "/api/v1/admin/analytics/matching-notifications",
+            params={
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-31",
+                "grain": "weekly",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["matching"]["total_matches_generated"], 0)
+        self.matching_notification_service.report.assert_called_once_with(
+            date(2026, 1, 1),
+            date(2026, 1, 31),
+            "weekly",
+        )
+
+    def test_matching_notification_analytics_requires_operations_permission(
+        self,
+    ) -> None:
+        self.app.dependency_overrides.pop(operations_read_dependency)
+        self.db.scalar.return_value = None
+
+        with patch.object(
+            RoleRepository,
+            "list_for_user",
+            return_value=[Role(role_id=1, name="admin")],
+        ):
+            response = self.client.get(
+                "/api/v1/admin/analytics/matching-notifications",
+                params={
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-01-31",
+                },
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.matching_notification_service.report.assert_not_called()
 
     def test_audit_log_requires_grant_and_passes_filters(self) -> None:
         self.audit_query_service.list_events.return_value = []

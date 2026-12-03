@@ -54,7 +54,14 @@ class GooglePlaces:
             latitude = float(location["latitude"])
             longitude = float(location["longitude"])
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-            logger.warning("Google Places location lookup failed")
+            logger.warning(
+                "Google Places location lookup failed",
+                extra={
+                    "event_name": "external_provider_failure",
+                    "provider": "google_places",
+                    "failure_type": type(exc).__name__,
+                },
+            )
             raise GooglePlacesLookupError(
                 "Google Places could not resolve the selected location.",
             ) from exc

@@ -35,6 +35,8 @@ class MarketplaceAnalyticsInventory(BaseModel):
 class MarketplaceAnalyticsMetrics(BaseModel):
     vacancies_opened: int
     vacancies_filled: int
+    vacancy_fill_rate_numerator: int
+    vacancy_fill_rate_denominator: int
     enquiries: int
     completed_viewings: int
     average_time_to_fill_days: float | None

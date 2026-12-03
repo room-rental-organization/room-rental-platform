@@ -77,6 +77,11 @@ class RentalInterestNotification(Base):
             "created_at",
         ),
         Index(
+            "rental_interest_notifications_created_at_idx",
+            "created_at",
+            "notification_id",
+        ),
+        Index(
             "rental_interest_notifications_contact_request_idx",
             "contact_request_id",
         ),
@@ -263,6 +268,11 @@ class NotificationDeliveryAttempt(Base):
             "notification_delivery_attempts_status_time_idx",
             "outcome",
             "attempted_at",
+        ),
+        Index(
+            "notification_delivery_attempts_attempted_at_idx",
+            "attempted_at",
+            "delivery_attempt_id",
         ),
         Index(
             "notification_delivery_attempts_provider_reference_idx",

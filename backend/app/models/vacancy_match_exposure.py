@@ -32,6 +32,11 @@ class VacancyMatchExposure(Base):
             "exposure_date",
             "exposure_id",
         ),
+        Index(
+            "vacancy_match_exposures_exposed_at_idx",
+            "exposed_at",
+            "exposure_id",
+        ),
     )
 
     exposure_id: Mapped[int] = mapped_column(

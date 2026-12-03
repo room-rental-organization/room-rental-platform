@@ -164,6 +164,71 @@ class AdminOperationsServiceTests(unittest.TestCase):
             str([entry.model_dump() for entry in overview.recent_activity]),
         )
 
+    def test_overview_counts_only_overdue_vacancy_states(self) -> None:
+        overdue_listing = Listing(
+            listing_id=11,
+            landlord_id=4,
+            area_id=1,
+            title="Expired room",
+            description="A room with an expired open vacancy.",
+            room_type="single_room",
+            monthly_rent=Decimal("4000.00"),
+            deposit_amount=Decimal("4000.00"),
+            address="11 Main Road",
+            date_available=date(2026, 12, 1),
+            availability_status="available",
+            status="active",
+        )
+        upcoming_listing = Listing(
+            listing_id=12,
+            landlord_id=4,
+            area_id=1,
+            title="Overdue room",
+            description="A room still marked upcoming after availability.",
+            room_type="single_room",
+            monthly_rent=Decimal("4000.00"),
+            deposit_amount=Decimal("4000.00"),
+            address="12 Main Road",
+            date_available=date(2026, 12, 1),
+            availability_status="available",
+            status="active",
+        )
+        self.db.add_all([overdue_listing, upcoming_listing])
+        self.db.flush()
+        self.db.add_all(
+            [
+                Vacancy(
+                    vacancy_id=21,
+                    listing_id=11,
+                    availability_date=date(2026, 12, 1),
+                    monthly_rent=Decimal("4000.00"),
+                    status="open",
+                    expires_at=datetime(2026, 12, 2),
+                    created_at=datetime(2026, 11, 1),
+                    updated_at=datetime(2026, 11, 2),
+                ),
+                Vacancy(
+                    vacancy_id=22,
+                    listing_id=12,
+                    availability_date=date(2026, 12, 2),
+                    monthly_rent=Decimal("4000.00"),
+                    status="upcoming",
+                    created_at=datetime(2026, 11, 1),
+                    updated_at=datetime(2026, 11, 2),
+                ),
+            ],
+        )
+        self.db.commit()
+
+        overview = self.service.overview(now=datetime(2026, 12, 3))
+
+        self.assertEqual(overview.as_of, datetime(2026, 12, 3))
+        self.assertEqual(overview.open_vacancies_past_expiration, 1)
+        self.assertEqual(
+            overview.upcoming_vacancies_past_availability_date,
+            1,
+        )
+
     def test_account_search_returns_roles_without_contact_information(self) -> None:
         results = self.service.list_users(
             query="Restricted",

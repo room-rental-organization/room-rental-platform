@@ -78,7 +78,14 @@ def start_whatsapp_verification(
     except WhatsAppVerificationError:
         logger.info("WhatsApp verification request was not eligible")
     except WhatsAppProviderError as exc:
-        logger.exception("WhatsApp verification message could not be sent")
+        logger.exception(
+            "WhatsApp verification message could not be sent",
+            extra={
+                "event_name": "external_provider_failure",
+                "provider": "whatsapp",
+                "failure_type": type(exc).__name__,
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="WhatsApp verification is temporarily unavailable.",

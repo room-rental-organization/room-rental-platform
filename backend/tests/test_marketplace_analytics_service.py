@@ -327,6 +327,8 @@ class MarketplaceAnalyticsServiceTests(unittest.TestCase):
         self.assertEqual(report.inventory.active_enquiries, 2)
         self.assertEqual(report.metrics.vacancies_opened, 2)
         self.assertEqual(report.metrics.vacancies_filled, 2)
+        self.assertEqual(report.metrics.vacancy_fill_rate_numerator, 1)
+        self.assertEqual(report.metrics.vacancy_fill_rate_denominator, 2)
         self.assertEqual(report.metrics.vacancy_fill_rate, 0.5)
         self.assertAlmostEqual(report.metrics.average_time_to_fill_days, 9.0)
         self.assertEqual(report.metrics.enquiries, 2)

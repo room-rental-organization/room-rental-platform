@@ -81,6 +81,42 @@ class ListingEndpointTests(unittest.TestCase):
             radius_km=10,
         )
 
+    def test_list_public_listings_paginates_without_changing_array_response(
+        self,
+    ) -> None:
+        self.service.list_public_listings.return_value = [
+            self.make_listing(1),
+            self.make_listing(2),
+            self.make_listing(3),
+        ]
+
+        response = self.client.get(
+            "/api/v1/listings",
+            params={"limit": 2, "offset": 4},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [listing["listing_id"] for listing in response.json()],
+            [1, 2],
+        )
+        self.assertEqual(response.headers["x-has-more"], "true")
+        self.service.list_public_listings.assert_called_once_with(
+            limit=2,
+            offset=4,
+        )
+
+    def test_list_public_listings_requires_a_limit_for_nonzero_offset(
+        self,
+    ) -> None:
+        response = self.client.get(
+            "/api/v1/listings",
+            params={"offset": 10},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.service.list_public_listings.assert_not_called()
+
     def test_list_public_listings_rejects_partial_radius_filter(self) -> None:
         response = self.client.get(
             "/api/v1/listings",

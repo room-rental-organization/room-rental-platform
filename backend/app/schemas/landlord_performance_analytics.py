@@ -16,9 +16,10 @@ class LandlordAnalyticsPeriod(BaseModel):
 
 
 class LandlordAnalyticsScope(BaseModel):
-    scope: Literal["landlord", "listing"]
-    listing_id: int | None
-    listing_title: str | None
+    scope: Literal["landlord", "listing", "property"]
+    listing_id: int | None = None
+    listing_title: str | None = None
+    property_address: str | None = None
     scope_note: str
 
 

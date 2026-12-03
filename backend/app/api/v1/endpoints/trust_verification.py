@@ -241,7 +241,7 @@ def resubmit_verification(
     response_model=AdminVerificationEvidenceResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_verification_evidence(
+def upload_verification_evidence(
     request_id: Annotated[int, Path(gt=0)],
     document: UploadFile,
     current_user: User = Depends(verification_user_dependency),
@@ -250,7 +250,7 @@ async def upload_verification_evidence(
     ),
 ) -> AdminVerificationEvidenceResponse:
     try:
-        content = await document.read(MAX_EVIDENCE_UPLOAD_BYTES + 1)
+        content = document.file.read(MAX_EVIDENCE_UPLOAD_BYTES + 1)
         if len(content) > MAX_EVIDENCE_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -271,7 +271,7 @@ async def upload_verification_evidence(
     ) as exc:
         _raise_http_error(exc, request_id)
     finally:
-        await document.close()
+        document.file.close()
 
 
 @router.get(

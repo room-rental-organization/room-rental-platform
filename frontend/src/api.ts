@@ -159,11 +159,14 @@ export interface AdminAuditEvent {
 }
 
 export interface AdminOperationsOverview {
+  as_of: string;
   registered_tenants: number;
   registered_landlords: number;
   active_accounts: number;
   restricted_accounts: number;
   open_vacancies: number;
+  open_vacancies_past_expiration: number;
+  upcoming_vacancies_past_availability_date: number;
   moderated_listings: number;
   pending_verifications: number;
   outstanding_reports: number;
@@ -233,6 +236,8 @@ export interface MarketplaceAnalytics {
   metrics: {
     vacancies_opened: number;
     vacancies_filled: number;
+    vacancy_fill_rate_numerator: number;
+    vacancy_fill_rate_denominator: number;
     enquiries: number;
     completed_viewings: number;
     average_time_to_fill_days: number | null;
@@ -307,6 +312,82 @@ export interface TenantJourneyAnalytics {
     profile_completion_event_available: boolean;
     ready_to_move_activation_history_is_complete: boolean;
   };
+}
+
+export interface AnalyticsConversion {
+  numerator: number | null;
+  denominator: number | null;
+  rate: number | null;
+  available: boolean;
+  definition: string;
+  limitation: string | null;
+}
+
+export interface MatchingNotificationAnalytics {
+  reporting_period: {
+    start_date: string;
+    end_date: string;
+    start_at: string;
+    end_at_exclusive: string;
+    grain: AnalyticsGrain;
+    as_of: string;
+  };
+  matching: {
+    total_matches_generated: number;
+    matches_by_score_range: Array<{
+      label: string;
+      minimum_inclusive: number;
+      maximum_exclusive: number | null;
+      matches: number;
+    }>;
+    average_compatibility_score: number | null;
+    eligible_tenant_candidates: number;
+    eligible_vacancy_candidates: number;
+    matching_executions: number;
+    average_execution_time_ms: number | null;
+    currently_stale_matches: number;
+    match_to_enquiry: AnalyticsConversion;
+    match_to_viewing: AnalyticsConversion;
+    match_to_successful_rental: AnalyticsConversion;
+    historical_run_metrics_available: boolean;
+    historical_run_metrics_limitation: string;
+  };
+  notifications: {
+    notifications_generated: number;
+    notifications_processed: number;
+    retry_rate: number | null;
+    provider_confirmed_whatsapp_deliveries: number;
+    provider_confirmed_whatsapp_delivery_rate: number | null;
+    notification_to_vacancy_view: AnalyticsConversion;
+    notification_to_enquiry: AnalyticsConversion;
+    duplicate_prevention_enforced: boolean;
+    duplicate_prevention_mechanism: string;
+    duplicate_suppressions_observed: number | null;
+    duplicate_suppression_count_available: boolean;
+    channels: Array<{
+      channel: "in_app" | "whatsapp";
+      attempts: number;
+      notifications_attempted: number;
+      succeeded: number;
+      failed: number;
+      pending: number;
+      retrying_notifications: number;
+      retry_rate: number | null;
+      accepted_rate: number | null;
+      failed_rate: number | null;
+      provider_confirmed_deliveries: number | null;
+      provider_confirmed_delivery_rate: number | null;
+      provider_read_receipts: number | null;
+      average_processing_latency_seconds: number | null;
+      average_provider_delivery_latency_seconds: number | null;
+    }>;
+  };
+  event_coverage: Array<{
+    event: string;
+    available: boolean;
+    source: string;
+    limitation: string;
+  }>;
 }
 
 export type SupportCaseCategory =
@@ -894,6 +975,7 @@ export interface LandlordPerformanceAnalyticsFilters {
   end_date: string;
   grain: LandlordAnalyticsGrain;
   listing_id?: number;
+  property_listing_id?: number;
 }
 
 export interface LandlordPerformanceAnalytics {
@@ -906,9 +988,10 @@ export interface LandlordPerformanceAnalytics {
     grain: LandlordAnalyticsGrain;
   };
   scope: {
-    scope: "landlord" | "listing";
+    scope: "landlord" | "listing" | "property";
     listing_id: number | null;
     listing_title: string | null;
+    property_address: string | null;
     scope_note: string;
   };
   metrics: {
@@ -1275,6 +1358,7 @@ export interface NotificationOperationsMetrics {
   processing_notifications: number;
   failed_notifications: number;
   oldest_due_at: string | null;
+  oldest_due_age_seconds: number | null;
   workers: {
     worker_id: string;
     status: string;
@@ -1294,6 +1378,9 @@ export interface NotificationOperationsMetrics {
   pending_outbox_events: number;
   processing_outbox_events: number;
   failed_outbox_events: number;
+  stuck_processing_notifications: number;
+  failed_delivery_attempts_15m: number;
+  delivery_attempts_15m: number;
 }
 
 export interface AdminNotificationOutboxEvent {
@@ -1655,6 +1742,9 @@ export function getLandlordPerformanceAnalytics(
   });
   if (filters.listing_id !== undefined) {
     query.set("listing_id", String(filters.listing_id));
+  }
+  if (filters.property_listing_id !== undefined) {
+    query.set("property_listing_id", String(filters.property_listing_id));
   }
   return requestJson<LandlordPerformanceAnalytics>(
     `/api/v1/users/me/performance-analytics?${query.toString()}`,
@@ -2880,6 +2970,25 @@ export function getAdminTenantJourneyAnalytics(
   });
   return requestJson<TenantJourneyAnalytics>(
     `/api/v1/admin/analytics/tenant-journey?${query.toString()}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+}
+
+export function getAdminMatchingNotificationAnalytics(
+  accessToken: string,
+  startDate: string,
+  endDate: string,
+  grain: AnalyticsGrain,
+): Promise<MatchingNotificationAnalytics> {
+  const query = new URLSearchParams({
+    start_date: startDate,
+    end_date: endDate,
+    grain,
+  });
+  return requestJson<MatchingNotificationAnalytics>(
+    `/api/v1/admin/analytics/matching-notifications?${query.toString()}`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     },

@@ -120,6 +120,16 @@ def get_performance_analytics(
     end_date: date,
     grain: LandlordAnalyticsGrain = "weekly",
     listing_id: Annotated[int | None, Query(gt=0)] = None,
+    property_listing_id: Annotated[
+        int | None,
+        Query(
+            gt=0,
+            description=(
+                "An owned room listing used to select its property by Google "
+                "Place ID, or exact stored address when no Place ID exists."
+            ),
+        ),
+    ] = None,
     current_landlord: User = Depends(landlord_dependency),
     service: LandlordPerformanceAnalyticsService = Depends(
         get_landlord_performance_analytics_service,
@@ -133,6 +143,7 @@ def get_performance_analytics(
             end_date,
             grain,
             listing_id=listing_id,
+            property_listing_id=property_listing_id,
         )
     except LandlordPerformanceRangeError as exc:
         raise HTTPException(
@@ -336,7 +347,7 @@ def update_listing_availability(
     response_model=LandlordListingResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_listing_photo(
+def upload_listing_photo(
     listing_id: Annotated[int, Path(gt=0)],
     photo: Annotated[UploadFile, File()],
     current_landlord: User = Depends(landlord_dependency),
@@ -349,7 +360,7 @@ async def upload_listing_photo(
                 detail="Upload a JPEG, PNG, or WebP image.",
             )
 
-        content = await photo.read(MAX_PHOTO_UPLOAD_BYTES + 1)
+        content = photo.file.read(MAX_PHOTO_UPLOAD_BYTES + 1)
         if not content:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -384,13 +395,27 @@ async def upload_listing_photo(
                 detail=str(exc),
             ) from exc
         except PhotoStorageConfigurationError as exc:
-            logger.error("Cloudinary photo storage is not configured")
+            logger.error(
+                "Cloudinary photo storage is not configured",
+                extra={
+                    "event_name": "external_provider_failure",
+                    "provider": "cloudinary",
+                    "failure_type": type(exc).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Photo uploads are not configured.",
             ) from exc
         except PhotoStorageError as exc:
-            logger.exception("Cloudinary photo upload failed")
+            logger.exception(
+                "Cloudinary photo upload failed",
+                extra={
+                    "event_name": "external_provider_failure",
+                    "provider": "cloudinary",
+                    "failure_type": type(exc).__name__,
+                },
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Photo upload is temporarily unavailable.",
@@ -405,4 +430,4 @@ async def upload_listing_photo(
                 detail="Photo upload is temporarily unavailable.",
             ) from exc
     finally:
-        await photo.close()
+        photo.file.close()

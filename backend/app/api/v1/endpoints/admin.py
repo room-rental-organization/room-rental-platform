@@ -49,6 +49,9 @@ from app.schemas.marketplace_analytics import (
     AnalyticsGrain,
     MarketplaceAnalyticsResponse,
 )
+from app.schemas.matching_notification_analytics import (
+    MatchingNotificationAnalyticsResponse,
+)
 from app.schemas.tenant_journey_analytics import (
     TenantJourneyAnalyticsResponse,
 )
@@ -78,6 +81,10 @@ from app.services.security_audit_query_service import SecurityAuditQueryService
 from app.services.marketplace_analytics_service import (
     MarketplaceAnalyticsRangeError,
     MarketplaceAnalyticsService,
+)
+from app.services.matching_notification_analytics_service import (
+    MatchingNotificationAnalyticsRangeError,
+    MatchingNotificationAnalyticsService,
 )
 from app.services.tenant_journey_analytics_service import (
     TenantJourneyAnalyticsRangeError,
@@ -133,6 +140,12 @@ def get_marketplace_analytics_service(
     db: Session = Depends(get_db),
 ) -> MarketplaceAnalyticsService:
     return MarketplaceAnalyticsService(db)
+
+
+def get_matching_notification_analytics_service(
+    db: Session = Depends(get_db),
+) -> MatchingNotificationAnalyticsService:
+    return MatchingNotificationAnalyticsService(db)
 
 
 def get_tenant_journey_analytics_service(
@@ -208,6 +221,45 @@ def get_marketplace_analytics(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Marketplace analytics are temporarily unavailable.",
+        ) from exc
+
+
+@router.get(
+    "/analytics/matching-notifications",
+    response_model=MatchingNotificationAnalyticsResponse,
+    dependencies=[Depends(operations_read_dependency)],
+    summary="Get matching and notification analytics",
+    description=(
+        "Returns period-filtered aggregate matching and notification "
+        "performance. Provider delivery is separated from user engagement; "
+        "notification content and recipient identifiers are not returned."
+    ),
+)
+def get_matching_notification_analytics(
+    start_date: date,
+    end_date: date,
+    grain: AnalyticsGrain = Query(default="daily"),
+    service: MatchingNotificationAnalyticsService = Depends(
+        get_matching_notification_analytics_service,
+    ),
+) -> MatchingNotificationAnalyticsResponse:
+    try:
+        return service.report(start_date, end_date, grain)
+    except MatchingNotificationAnalyticsRangeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except SQLAlchemyError as exc:
+        logger.exception(
+            "Matching and notification analytics could not be loaded",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Matching and notification analytics are temporarily "
+                "unavailable."
+            ),
         ) from exc
 
 

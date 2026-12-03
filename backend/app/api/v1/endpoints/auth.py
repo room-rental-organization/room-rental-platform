@@ -70,7 +70,11 @@ def login(
         if user is None:
             logger.info(
                 "Authentication failed",
-                extra={"request_id": get_request_id()},
+                extra={
+                    "event_name": "authentication_failure",
+                    "request_id": get_request_id(),
+                    "outcome": "denied",
+                },
             )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

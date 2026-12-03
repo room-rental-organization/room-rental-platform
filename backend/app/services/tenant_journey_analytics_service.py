@@ -94,6 +94,15 @@ TENANT_JOURNEY_EVENT_COVERAGE = [
         ),
     ),
     TenantJourneyEventCoverage(
+        event="saved_search_execution",
+        available=False,
+        source="saved_searches stores search criteria and creation time",
+        limitation=(
+            "Search execution and result interactions are not recorded; "
+            "creating a saved search is not treated as a vacancy discovery."
+        ),
+    ),
+    TenantJourneyEventCoverage(
         event="enquiry_submission",
         available=True,
         source="contact_requests.requested_at",

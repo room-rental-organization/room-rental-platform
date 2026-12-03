@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -15,13 +16,20 @@ from starlette.responses import Response
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.request_context import reset_request_id, set_request_id
+from app.core.observability import configure_logging
+from app.core.request_context import (
+    reset_correlation_id,
+    reset_request_id,
+    set_correlation_id,
+    set_request_id,
+)
 from app.db.session import get_db
 
 
 logger = logging.getLogger(__name__)
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
+configure_logging()
 
 app = FastAPI(title="Room Rental Platform API")
 cors_allowed_origins = [
@@ -35,7 +43,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=["X-Request-ID", "X-Has-More"],
 )
 app.include_router(api_router)
 
@@ -52,8 +60,12 @@ async def security_headers_and_request_id(
         else uuid4().hex
     )
     token = set_request_id(request_id)
+    correlation_token = set_correlation_id(request_id)
+    started_at = time.perf_counter()
+    status_code = 500
     try:
         response = await call_next(request)
+        status_code = response.status_code
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -63,6 +75,22 @@ async def security_headers_and_request_id(
         )
         return response
     finally:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        logger.info(
+            "HTTP request completed",
+            extra={
+                "event_name": "http_request_completed",
+                "method": request.method,
+                "route": route,
+                "status_code": status_code,
+                "duration_ms": round(
+                    (time.perf_counter() - started_at) * 1000,
+                    2,
+                ),
+                "request_id": request_id,
+            },
+        )
+        reset_correlation_id(correlation_token)
         reset_request_id(token)
 
 
@@ -91,10 +119,21 @@ def database_health_check(db: Session = Depends(get_db)) -> dict[str, str]:
     try:
         db.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
-        logger.exception("Database health check failed")
+        logger.error(
+            "Database health check failed",
+            extra={
+                "event_name": "database_health_check_failed",
+                "failure_type": type(exc).__name__,
+            },
+        )
         raise HTTPException(
             status_code=503,
             detail="Database connection unavailable.",
         ) from exc
 
     return {"status": "ok", "database": "ok"}
+
+
+@app.get("/health/ready")
+def readiness_check(db: Session = Depends(get_db)) -> dict[str, str]:
+    return database_health_check(db)

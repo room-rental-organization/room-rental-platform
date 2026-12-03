@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
+from time import perf_counter
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -120,6 +121,7 @@ class VacancyMatchingService:
 
         discovery_date = today or date.today()
         consent_version = TenantRentalProfileService.CURRENT_CONSENT_VERSION
+        matching_started = perf_counter()
         try:
             total = self._profiles.count_eligible_profiles(
                 vacancy,
@@ -153,6 +155,13 @@ class VacancyMatchingService:
             )
             for profile in profiles
         ]
+        self._analytics.record_matching_execution(
+            "landlord_candidates",
+            total,
+            [item.compatibility_score for item in items],
+            round((perf_counter() - matching_started) * 1000),
+            executed_at=current_time,
+        )
         return VacancyMatchPage(
             items=items,
             total=total,
@@ -208,6 +217,7 @@ class VacancyMatchingService:
 
         current_time = now or datetime.now()
         consent_version = TenantRentalProfileService.CURRENT_CONSENT_VERSION
+        matching_started = perf_counter()
         try:
             total = self._profiles.count_eligible_vacancies(
                 profile.profile_id,
@@ -304,6 +314,13 @@ class VacancyMatchingService:
                 ),
             )
 
+        self._analytics.record_matching_execution(
+            "tenant_discovery",
+            total,
+            [item.compatibility_score for item in items],
+            round((perf_counter() - matching_started) * 1000),
+            executed_at=current_time,
+        )
         return TenantVacancyMatchPage(
             items=items,
             total=total,

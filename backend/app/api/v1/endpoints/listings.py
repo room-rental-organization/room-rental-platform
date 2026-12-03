@@ -23,30 +23,58 @@ def get_listing_service(db: Session = Depends(get_db)) -> ListingService:
 
 @router.get("", response_model=list[PublicListingResponse])
 def list_public_listings(
+    response: Response,
     latitude: float | None = Query(default=None, ge=-90, le=90),
     longitude: float | None = Query(default=None, ge=-180, le=180),
     radius_km: int | None = Query(default=None, ge=5, le=10),
+    limit: int | None = Query(default=None, ge=1, le=50),
+    offset: int = Query(default=0, ge=0, le=10000),
     service: ListingService = Depends(get_listing_service),
 ) -> list[PublicListingResponse]:
     try:
+        if limit is None and offset != 0:
+            raise HTTPException(
+                status_code=422,
+                detail="A limit is required when offset is provided.",
+            )
         if latitude is None and longitude is None and radius_km is None:
-            return service.list_public_listings()
-        if latitude is None or longitude is None or radius_km is None:
+            if limit is None and offset == 0:
+                listings = service.list_public_listings()
+            else:
+                listings = service.list_public_listings(
+                    limit=limit,
+                    offset=offset,
+                )
+        elif latitude is None or longitude is None or radius_km is None:
             raise HTTPException(
                 status_code=422,
                 detail=(
                     "Latitude, longitude, and radius_km must be provided together."
                 ),
             )
-        if radius_km not in {5, 10}:
+        elif radius_km not in {5, 10}:
             raise HTTPException(
                 status_code=422,
                 detail="radius_km must be 5 or 10.",
             )
-        return service.list_public_listings(
-            center=(latitude, longitude),
-            radius_km=radius_km,
-        )
+        else:
+            if limit is None and offset == 0:
+                listings = service.list_public_listings(
+                    center=(latitude, longitude),
+                    radius_km=radius_km,
+                )
+            else:
+                listings = service.list_public_listings(
+                    center=(latitude, longitude),
+                    radius_km=radius_km,
+                    limit=limit,
+                    offset=offset,
+                )
+        if limit is None:
+            return listings
+        has_more = len(listings) > limit
+        response.headers["X-Has-More"] = str(has_more).lower()
+        return listings[:limit]
     except GooglePlacesError as exc:
         logger.exception("Failed to resolve listings for radius search")
         raise HTTPException(

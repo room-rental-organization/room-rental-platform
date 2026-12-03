@@ -114,6 +114,48 @@ class NotificationOperationsService:
             )
             or 0,
         )
+        processing_timeout = get_settings().notification_processing_timeout_seconds
+        recent_attempt_cutoff = current_time - timedelta(minutes=15)
+        operational_counts = self._db.execute(
+            select(
+                select(
+                    func.count(
+                        RentalInterestNotification.notification_id,
+                    ),
+                )
+                .where(
+                    RentalInterestNotification.status == "processing",
+                    or_(
+                        RentalInterestNotification.processing_at.is_(None),
+                        RentalInterestNotification.processing_at
+                        < current_time
+                        - timedelta(seconds=processing_timeout),
+                    ),
+                )
+                .scalar_subquery(),
+                select(
+                    func.count(
+                        NotificationDeliveryAttempt.delivery_attempt_id,
+                    ),
+                )
+                .where(
+                    NotificationDeliveryAttempt.outcome == "failed",
+                    NotificationDeliveryAttempt.attempted_at
+                    >= recent_attempt_cutoff,
+                )
+                .scalar_subquery(),
+                select(
+                    func.count(
+                        NotificationDeliveryAttempt.delivery_attempt_id,
+                    ),
+                )
+                .where(
+                    NotificationDeliveryAttempt.attempted_at
+                    >= recent_attempt_cutoff,
+                )
+                .scalar_subquery(),
+            ),
+        ).one()
         channel_counts = self._db.execute(
             select(
                 NotificationDeliveryAttempt.channel,
@@ -178,6 +220,11 @@ class NotificationOperationsService:
             select(func.min(RentalInterestNotification.scheduled_at))
             .where(due_filter),
         )
+        oldest_due_age_seconds = (
+            max(0, int((current_time - oldest_due).total_seconds()))
+            if oldest_due is not None
+            else None
+        )
         heartbeats = self._db.scalars(
             select(NotificationWorkerHeartbeat)
             .order_by(
@@ -213,6 +260,7 @@ class NotificationOperationsService:
             processing_notifications=processing_count,
             failed_notifications=failed_count,
             oldest_due_at=oldest_due,
+            oldest_due_age_seconds=oldest_due_age_seconds,
             workers=workers,
             pending_notifications=pending_count,
             successfully_delivered_notifications=successful_count,
@@ -227,6 +275,9 @@ class NotificationOperationsService:
                 0,
             ),
             failed_outbox_events=outbox_status_counts.get("failed", 0),
+            stuck_processing_notifications=int(operational_counts[0] or 0),
+            failed_delivery_attempts_15m=int(operational_counts[1] or 0),
+            delivery_attempts_15m=int(operational_counts[2] or 0),
         )
 
     def list_failed_notifications(

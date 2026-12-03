@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Sequence
 
 from sqlalchemy import and_, case, func, select
@@ -12,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models.contact_request import ContactRequest, ContactRequestHistory
 from app.models.lead import Lead, LeadStageHistory
 from app.models.listing import Listing
+from app.models.matching_execution import MatchingExecution
 from app.models.role import Role
 from app.models.user import User
 from app.models.user_role import UserRole
@@ -70,6 +73,14 @@ METRIC_DEFINITIONS = {
         "Distinct vacancies whose first recorded filled event occurred in "
         "the selected period."
     ),
+    "vacancy_fill_rate_numerator": (
+        "Distinct vacancies opened in the selected period and filled by the "
+        "exclusive period end."
+    ),
+    "vacancy_fill_rate_denominator": (
+        "Distinct vacancies whose first recorded opening event occurred in "
+        "the selected period."
+    ),
     "vacancy_fill_rate": (
         "Cohort rate: distinct vacancies first opened in the selected period "
         "and first filled before the exclusive period end, divided by "
@@ -122,6 +133,9 @@ class MarketplaceAnalyticsRangeError(ValueError):
     pass
 
 
+logger = logging.getLogger(__name__)
+
+
 class MarketplaceAnalyticsService:
     MAX_RANGE_DAYS = {
         "daily": 366,
@@ -131,6 +145,62 @@ class MarketplaceAnalyticsService:
 
     def __init__(self, db: Session) -> None:
         self._db = db
+
+    def record_matching_execution(
+        self,
+        direction: str,
+        eligible_candidates: int,
+        scores: Sequence[Decimal],
+        execution_time_ms: int,
+        *,
+        executed_at: datetime,
+    ) -> None:
+        score_ranges = [0, 0, 0, 0, 0]
+        score_sum = Decimal("0")
+        for score in scores:
+            score_sum += score
+            if score < 20:
+                score_ranges[0] += 1
+            elif score < 40:
+                score_ranges[1] += 1
+            elif score < 60:
+                score_ranges[2] += 1
+            elif score < 80:
+                score_ranges[3] += 1
+            else:
+                score_ranges[4] += 1
+
+        self._db.add(
+            MatchingExecution(
+                direction=direction,
+                executed_at=executed_at,
+                eligible_candidates=eligible_candidates,
+                returned_matches=len(scores),
+                execution_time_ms=execution_time_ms,
+                scored_matches=len(scores),
+                score_sum=score_sum,
+                score_0_20=score_ranges[0],
+                score_20_40=score_ranges[1],
+                score_40_60=score_ranges[2],
+                score_60_80=score_ranges[3],
+                score_80_100=score_ranges[4],
+            ),
+        )
+        try:
+            self._db.commit()
+        except SQLAlchemyError:
+            self._db.rollback()
+            raise
+        logger.info(
+            "Matching execution recorded",
+            extra={
+                "event_name": "matching_execution_completed",
+                "direction": direction,
+                "duration_ms": execution_time_ms,
+                "eligible_candidates": eligible_candidates,
+                "returned_matches": len(scores),
+            },
+        )
 
     def record_match_exposures(
         self,
@@ -365,6 +435,8 @@ class MarketplaceAnalyticsService:
             metrics={
                 "vacancies_opened": open_count,
                 "vacancies_filled": fill_count,
+                "vacancy_fill_rate_numerator": filled_open_cohort,
+                "vacancy_fill_rate_denominator": open_count,
                 "enquiries": enquiries_count,
                 "completed_viewings": completed_viewing_count,
                 "average_time_to_fill_days": fill_days

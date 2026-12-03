@@ -2,7 +2,9 @@ import argparse
 import logging
 import signal
 import threading
+import time
 
+from app.core.observability import configure_logging, correlation_scope
 from app.services.notification_worker import NotificationWorker
 
 
@@ -12,11 +14,22 @@ logger = logging.getLogger(__name__)
 def main(*, once: bool = False) -> None:
     worker = NotificationWorker()
     if once:
-        did_work = worker.run_once()
-        logger.info(
-            "Notification processing pass completed",
-            extra={"did_work": did_work},
-        )
+        with correlation_scope():
+            started_at = time.perf_counter()
+            did_work = worker.run_once()
+            logger.info(
+                "Notification processing pass completed",
+                extra={
+                    "event_name": "notification_job_completed",
+                    "job_name": "process_notifications",
+                    "outcome": "success",
+                    "duration_ms": round(
+                        (time.perf_counter() - started_at) * 1000,
+                        2,
+                    ),
+                    "did_work": did_work,
+                },
+            )
         return
 
     stop_event = threading.Event()
@@ -26,7 +39,7 @@ def main(*, once: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--once",

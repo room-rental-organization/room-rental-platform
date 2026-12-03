@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_current_user
@@ -11,6 +11,7 @@ from app.api.v1.endpoints.landlord_listings import (
     get_landlord_dashboard_service,
     get_landlord_listing_service,
     get_landlord_performance_analytics_service,
+    get_performance_analytics,
     landlord_dependency,
 )
 from app.api.v1.router import api_router
@@ -123,6 +124,7 @@ class LandlordListingEndpointTests(unittest.TestCase):
                         "scope": "listing",
                         "listing_id": 12,
                         "listing_title": "A room",
+                        "property_address": None,
                         "scope_note": "Room listing scope.",
                     },
                     "metrics": {
@@ -174,6 +176,26 @@ class LandlordListingEndpointTests(unittest.TestCase):
             date(2026, 3, 31),
             "monthly",
             listing_id=12,
+            property_listing_id=None,
+        )
+
+    def test_performance_analytics_forwards_property_filter(self) -> None:
+        get_performance_analytics(
+            response=Response(),
+            start_date=date(2026, 3, 1),
+            end_date=date(2026, 3, 31),
+            property_listing_id=12,
+            current_landlord=self.landlord,
+            service=self.performance_analytics_service,
+        )
+
+        self.performance_analytics_service.report.assert_called_once_with(
+            8,
+            date(2026, 3, 1),
+            date(2026, 3, 31),
+            "weekly",
+            listing_id=None,
+            property_listing_id=12,
         )
 
     def test_tenant_cannot_access_landlord_performance_analytics(self) -> None:

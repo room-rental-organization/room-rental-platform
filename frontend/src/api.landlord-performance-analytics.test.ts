@@ -34,4 +34,28 @@ describe("landlord performance analytics API", () => {
       "Bearer landlord-token",
     );
   });
+
+  it("requests property scope through an owned room reference", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await getLandlordPerformanceAnalytics("landlord-token", {
+      start_date: "2026-03-01",
+      end_date: "2026-03-31",
+      grain: "monthly",
+      property_listing_id: 12,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/users/me/performance-analytics?start_date=2026-03-01&end_date=2026-03-31&grain=monthly&property_listing_id=12",
+      expect.objectContaining({
+        headers: expect.any(Headers),
+      }),
+    );
+  });
 });

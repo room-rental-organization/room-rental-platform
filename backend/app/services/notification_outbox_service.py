@@ -5,6 +5,7 @@ from sqlalchemy import case, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.whatsapp_privacy import redact_phone_numbers
 from app.models.contact_request import ContactRequest, ContactRequestHistory
 from app.models.lead import Lead, LeadStageHistory
@@ -1208,20 +1209,52 @@ class NotificationOutboxService:
         )
 
     def _recover_stale_claims(self) -> None:
-        stale_before = self._now() - timedelta(minutes=30)
+        now = self._now()
+        stale_before = now - timedelta(
+            seconds=get_settings().notification_processing_timeout_seconds,
+        )
+        stale_filter = (
+            NotificationOutboxEvent.status == "processing",
+            NotificationOutboxEvent.locked_at <= stale_before,
+        )
         self._db.execute(
             update(NotificationOutboxEvent)
             .where(
-                NotificationOutboxEvent.status == "processing",
-                NotificationOutboxEvent.locked_at <= stale_before,
+                *stale_filter,
+                NotificationOutboxEvent.attempts < self.MAX_EVENT_ATTEMPTS,
             )
             .values(
                 status="pending",
                 locked_at=None,
-                available_at=self._now(),
+                available_at=now,
+                last_error=None,
+            ),
+        )
+        failed_claims = self._db.execute(
+            update(NotificationOutboxEvent)
+            .where(
+                *stale_filter,
+                NotificationOutboxEvent.attempts >= self.MAX_EVENT_ATTEMPTS,
+            )
+            .values(
+                status="failed",
+                locked_at=None,
+                last_error=(
+                    "Processing claim expired after maximum recovery attempts."
+                ),
             ),
         )
         self._commit()
+        failed_count = getattr(failed_claims, "rowcount", 0) or 0
+        if failed_count:
+            logger.error(
+                "Stale notification outbox claims exhausted recovery attempts",
+                extra={
+                    "event_name": "notification_outbox_recovery_exhausted",
+                    "batch_size": failed_count,
+                    "outcome": "failed",
+                },
+            )
 
     def _retry_or_fail(
         self,

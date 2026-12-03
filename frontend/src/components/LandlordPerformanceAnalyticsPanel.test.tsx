@@ -21,17 +21,24 @@ describe("landlord performance analytics panel", () => {
       photos: [],
       amenities: [],
     };
+    const secondRoom = {
+      ...listing,
+      listing_id: 13,
+      title: "Back room",
+    };
 
     const markup = renderToStaticMarkup(
       <LandlordPerformanceAnalyticsPanel
         accessToken="landlord-token"
-        listings={[listing]}
+        listings={[listing, secondRoom]}
       />,
     );
 
     expect(markup).toContain("Performance analytics");
     expect(markup).toContain("Apply filters");
     expect(markup).toContain("Garden room (#12)");
+    expect(markup).toContain("Property");
+    expect(markup.match(/1 Main Road/g)).toHaveLength(1);
     expect(markup).toContain("No tenant contact details");
     expect(markup).not.toContain("tenant_id");
     expect(markup).not.toContain("tenant@example.com");

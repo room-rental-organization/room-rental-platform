@@ -1,10 +1,11 @@
 from collections.abc import Sequence
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.listing import Listing, ListingPhoto
 from app.models.listing_moderation import ListingModeration
+from app.models.vacancy import Vacancy
 
 
 class ListingRepository:
@@ -43,6 +44,57 @@ class ListingRepository:
             Listing.created_at.desc(),
             Listing.listing_id.desc(),
         )
+        return list(self._db.scalars(statement).all())
+
+    def list_public_listings(
+        self,
+        published_decisions: Sequence[str],
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Listing]:
+        latest_decision = (
+            select(ListingModeration.decision)
+            .where(ListingModeration.listing_id == Listing.listing_id)
+            .order_by(
+                ListingModeration.decided_at.desc(),
+                ListingModeration.moderation_id.desc(),
+            )
+            .limit(1)
+            .correlate(Listing)
+            .scalar_subquery()
+        )
+        has_vacancies = (
+            select(Vacancy.vacancy_id)
+            .where(Vacancy.listing_id == Listing.listing_id)
+            .exists()
+        )
+        has_open_vacancy = (
+            select(Vacancy.vacancy_id)
+            .where(
+                Vacancy.listing_id == Listing.listing_id,
+                Vacancy.status == "open",
+            )
+            .exists()
+        )
+        statement = (
+            select(Listing)
+            .options(
+                selectinload(Listing.photos),
+                selectinload(Listing.amenities),
+            )
+            .where(
+                Listing.status == "active",
+                Listing.availability_status == "available",
+                latest_decision.in_(published_decisions),
+                or_(~has_vacancies, has_open_vacancy),
+            )
+            .order_by(Listing.created_at.desc(), Listing.listing_id.desc())
+        )
+        if limit is not None:
+            statement = statement.limit(limit)
+        if offset:
+            statement = statement.offset(offset)
         return list(self._db.scalars(statement).all())
 
     def get_by_id(self, listing_id: int) -> Listing | None:

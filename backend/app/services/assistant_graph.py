@@ -260,6 +260,11 @@ def complete_json(
                     provider,
                     attempt + 1,
                     _provider_failure_summary(exc),
+                    extra={
+                        "event_name": "external_provider_failure",
+                        "provider": provider,
+                        "failure_type": type(exc).__name__,
+                    },
                 )
                 if provider == "inception" and attempt + 1 < attempts:
                     delay = min(

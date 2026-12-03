@@ -60,6 +60,13 @@ class ContactRequest(Base):
             "request_id",
         ),
         Index(
+            "contact_requests_tenant_vacancy_requested_idx",
+            "tenant_id",
+            "vacancy_id",
+            "requested_at",
+            "request_id",
+        ),
+        Index(
             "contact_requests_listing_requested_idx",
             "listing_id",
             "requested_at",

@@ -4,6 +4,9 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
 from app.models.listing import Listing
 from app.models.notification_outbox_event import NotificationOutboxEvent
 from app.models.notification_digest_item import NotificationDigestItem
@@ -279,16 +282,75 @@ class NotificationOutboxServiceTests(unittest.TestCase):
 
         self.service._recover_stale_claims()
 
-        statement = self.db.execute.call_args.args[0]
-        compiled = statement.compile()
-        self.assertIn("locked_at <=", str(statement))
-        self.assertIn("processing", compiled.params.values())
-        self.assertIn("pending", compiled.params.values())
+        self.assertEqual(self.db.execute.call_count, 2)
+        requeue_statement = self.db.execute.call_args_list[0].args[0]
+        fail_statement = self.db.execute.call_args_list[1].args[0]
+        requeue_compiled = requeue_statement.compile()
+        fail_compiled = fail_statement.compile()
+        self.assertIn("locked_at <=", str(requeue_statement))
+        self.assertIn("processing", requeue_compiled.params.values())
+        self.assertIn("pending", requeue_compiled.params.values())
+        self.assertIn("failed", fail_compiled.params.values())
         self.assertIn(
             datetime(2026, 12, 1, 11, 30),
-            compiled.params.values(),
+            requeue_compiled.params.values(),
         )
         self.db.commit.assert_called_once()
+
+    def test_stale_claim_recovery_obeys_maximum_attempts(self) -> None:
+        engine = create_engine("sqlite:///:memory:")
+        NotificationOutboxEvent.__table__.create(engine)
+        now = datetime(2026, 12, 1, 12)
+        with Session(engine) as db:
+            db.add_all(
+                [
+                    NotificationOutboxEvent(
+                        event_key="recoverable",
+                        event_type="listing_approved",
+                        listing_id=1,
+                        status="processing",
+                        attempts=2,
+                        available_at=now,
+                        locked_at=datetime(2026, 12, 1, 11),
+                    ),
+                    NotificationOutboxEvent(
+                        event_key="exhausted",
+                        event_type="listing_approved",
+                        listing_id=1,
+                        status="processing",
+                        attempts=NotificationOutboxService.MAX_EVENT_ATTEMPTS,
+                        available_at=now,
+                        locked_at=datetime(2026, 12, 1, 11),
+                    ),
+                    NotificationOutboxEvent(
+                        event_key="still-active",
+                        event_type="listing_approved",
+                        listing_id=1,
+                        status="processing",
+                        attempts=NotificationOutboxService.MAX_EVENT_ATTEMPTS,
+                        available_at=now,
+                        locked_at=datetime(2026, 12, 1, 11, 40),
+                    ),
+                ],
+            )
+            db.commit()
+            service = NotificationOutboxService(db)
+            service._now = lambda: now
+
+            service._recover_stale_claims()
+
+            recoverable, exhausted, active = db.scalars(
+                select(NotificationOutboxEvent).order_by(
+                    NotificationOutboxEvent.outbox_event_id,
+                ),
+            ).all()
+            self.assertEqual(recoverable.status, "pending")
+            self.assertIsNone(recoverable.locked_at)
+            self.assertEqual(exhausted.status, "failed")
+            self.assertIsNone(exhausted.locked_at)
+            self.assertIn("maximum recovery attempts", exhausted.last_error)
+            self.assertEqual(active.status, "processing")
+        engine.dispose()
 
     def test_ready_to_move_notifies_only_matched_landlords_once(self) -> None:
         profile = TenantRentalProfile(

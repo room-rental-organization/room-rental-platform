@@ -332,7 +332,14 @@ class WhatsAppService:
             try:
                 self._receive_event(event)
             except WhatsAppProviderError:
-                logger.exception("WhatsApp relay delivery failed")
+                logger.exception(
+                    "WhatsApp relay delivery failed",
+                    extra={
+                        "event_name": "external_provider_failure",
+                        "provider": "whatsapp",
+                        "failure_type": "relay_delivery",
+                    },
+                )
 
     def _receive_notification_delivery_status(
         self,

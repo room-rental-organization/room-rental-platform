@@ -139,6 +139,25 @@ export default function AdminNotificationOperationsPanel({
               <span>Failed</span>
               <strong>{metrics.failed_notifications}</strong>
             </article>
+            <article>
+              <span>Stuck processing</span>
+              <strong>{metrics.stuck_processing_notifications}</strong>
+            </article>
+            <article>
+              <span>Failed / total attempts (15m)</span>
+              <strong>
+                {metrics.failed_delivery_attempts_15m}/
+                {metrics.delivery_attempts_15m}
+              </strong>
+            </article>
+            <article>
+              <span>Oldest due age</span>
+              <strong>
+                {metrics.oldest_due_age_seconds === null
+                  ? "—"
+                  : `${Math.floor(metrics.oldest_due_age_seconds / 60)} min`}
+              </strong>
+            </article>
           </div>
           <div className="admin-notification-outbox-counts">
             <span>

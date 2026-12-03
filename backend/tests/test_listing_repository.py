@@ -10,7 +10,9 @@ from app.models.area import Area
 from app.models.listing import Listing
 from app.models.listing_moderation import ListingModeration
 from app.models.user import User
+from app.models.vacancy import Vacancy
 from app.repositories.listing_repository import ListingRepository
+from app.services.listing_service import ListingService
 
 
 class ListingRepositoryTests(unittest.TestCase):
@@ -177,6 +179,102 @@ class ListingRepositoryTests(unittest.TestCase):
         result = self.repository.get_latest_moderation_decisions([])
 
         self.assertEqual(result, {})
+
+    def test_public_listing_search_has_constant_queries_and_preserves_visibility(
+        self,
+    ) -> None:
+        listings = [
+            self.make_listing(
+                listing_id,
+                "active",
+                datetime(2026, 10, 1, 0, listing_id % 60),
+            )
+            for listing_id in range(100, 140)
+        ]
+        open_listing = self.make_listing(
+            200,
+            "active",
+            datetime(2026, 10, 2),
+        )
+        upcoming_only = self.make_listing(
+            201,
+            "active",
+            datetime(2026, 10, 3),
+        )
+        rejected = self.make_listing(
+            202,
+            "active",
+            datetime(2026, 10, 4),
+        )
+        self.session.add_all(
+            listings + [open_listing, upcoming_only, rejected],
+        )
+        self.session.flush()
+        self.session.add_all(
+            [
+                ListingModeration(
+                    moderation_id=1000 + listing.listing_id,
+                    listing_id=listing.listing_id,
+                    admin_id=1,
+                    decision=(
+                        "rejected" if listing.listing_id == 202 else "approved"
+                    ),
+                    decided_at=datetime(2026, 10, 5),
+                )
+                for listing in listings + [open_listing, upcoming_only, rejected]
+            ],
+        )
+        self.session.add_all(
+            [
+                Vacancy(
+                    vacancy_id=300,
+                    listing_id=open_listing.listing_id,
+                    availability_date=date(2026, 10, 1),
+                    monthly_rent=Decimal("4200.00"),
+                    status="open",
+                ),
+                Vacancy(
+                    vacancy_id=301,
+                    listing_id=upcoming_only.listing_id,
+                    availability_date=date(2026, 10, 1),
+                    monthly_rent=Decimal("4200.00"),
+                    status="upcoming",
+                ),
+            ],
+        )
+        self.session.commit()
+
+        statements: list[str] = []
+
+        def capture_statement(
+            _connection,
+            _cursor,
+            statement: str,
+            _parameters,
+            _context,
+            _executemany,
+        ) -> None:
+            statements.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", capture_statement)
+        try:
+            result = ListingService(self.repository).list_public_listings()
+        finally:
+            event.remove(
+                self.engine,
+                "before_cursor_execute",
+                capture_statement,
+            )
+
+        self.assertEqual(len(result), 41)
+        self.assertIn(200, [listing.listing_id for listing in result])
+        self.assertNotIn(201, [listing.listing_id for listing in result])
+        self.assertNotIn(202, [listing.listing_id for listing in result])
+        self.assertEqual(len(statements), 3)
+        self.assertEqual(
+            sum("FROM VACANCIES" in statement.upper() for statement in statements),
+            1,
+        )
 
 
 if __name__ == "__main__":

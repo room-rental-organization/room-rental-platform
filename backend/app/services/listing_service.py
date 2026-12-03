@@ -28,31 +28,32 @@ class ListingService:
         *,
         center: tuple[float, float] | None = None,
         radius_km: int | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[PublicListingResponse]:
         if (center is None) != (radius_km is None):
             raise ValueError("A search center and radius must be provided together.")
 
-        candidates = [
-            listing
-            for listing in self._repository.list_all()
-            if self._is_published(listing)
-        ]
-        latest_decisions = self._repository.get_latest_moderation_decisions(
-            [listing.listing_id for listing in candidates]
-        )
-
-        approved_listings = [
-            listing
-            for listing in candidates
-            if latest_decisions.get(listing.listing_id)
-            in self.PUBLISHED_DECISIONS
-        ]
+        published_decisions = tuple(sorted(self.PUBLISHED_DECISIONS))
+        if limit is None and offset == 0:
+            approved_listings = self._repository.list_public_listings(
+                published_decisions,
+            )
+        else:
+            approved_listings = self._repository.list_public_listings(
+                published_decisions,
+                limit=limit + 1 if center is None and limit is not None else None,
+                offset=offset if center is None else 0,
+            )
         if center is not None and radius_km is not None:
-            return self._list_within_radius(
+            results = self._list_within_radius(
                 approved_listings,
                 center,
                 radius_km,
             )
+            if limit is not None:
+                return results[offset : offset + limit + 1]
+            return results[offset:]
 
         return [self._to_public_response(listing) for listing in approved_listings]
 

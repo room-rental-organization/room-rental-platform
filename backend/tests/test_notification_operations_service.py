@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 from app.models.rental_interest_notification import (
@@ -31,6 +31,7 @@ class NotificationOperationsServiceTests(unittest.TestCase):
             None,
         ]
         self.db.execute.side_effect = [
+            Mock(one=Mock(return_value=(4, 2, 6))),
             Mock(
                 all=Mock(
                     return_value=[
@@ -64,6 +65,10 @@ class NotificationOperationsServiceTests(unittest.TestCase):
 
         self.assertEqual(result.pending_notifications, 7)
         self.assertEqual(result.successfully_delivered_notifications, 9)
+        self.assertEqual(result.oldest_due_age_seconds, 7200)
+        self.assertEqual(result.stuck_processing_notifications, 4)
+        self.assertEqual(result.failed_delivery_attempts_15m, 2)
+        self.assertEqual(result.delivery_attempts_15m, 6)
         whatsapp = next(
             channel
             for channel in result.channel_performance
@@ -77,6 +82,18 @@ class NotificationOperationsServiceTests(unittest.TestCase):
         self.assertEqual(result.pending_outbox_events, 5)
         self.assertEqual(result.processing_outbox_events, 1)
         self.assertEqual(result.failed_outbox_events, 2)
+        compiled = self.db.execute.call_args_list[0].args[0].compile()
+        self.assertIn("processing_at IS NULL", str(compiled))
+        self.assertIn("processing_at <", str(compiled))
+        self.assertIn("attempted_at >=", str(compiled))
+        self.assertIn(
+            datetime(2026, 12, 1, 10) - timedelta(minutes=30),
+            compiled.params.values(),
+        )
+        self.assertIn(
+            datetime(2026, 12, 1, 10) - timedelta(minutes=15),
+            compiled.params.values(),
+        )
 
     def test_admin_record_projection_omits_recipient_and_message_content(
         self,

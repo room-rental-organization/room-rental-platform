@@ -44,86 +44,56 @@ class ListingServiceTests(unittest.TestCase):
         self,
     ) -> None:
         approved = self.make_listing(1)
-        pending_approval = self.make_listing(2)
         future = self.make_listing(
             3,
             date_available=date(2026, 10, 29),
         )
-        withdrawn = self.make_listing(4, status="withdrawn")
-        self.repository.list_all.return_value = [
+        self.repository.list_public_listings.return_value = [
             approved,
-            pending_approval,
             future,
-            withdrawn,
         ]
-        self.repository.get_latest_moderation_decisions.return_value = {
-            1: "approved",
-            2: "pending",
-            3: "approved",
-            4: "approved",
-        }
 
         result = self.service.list_public_listings()
 
         self.assertEqual([listing.listing_id for listing in result], [1, 3])
-        self.repository.get_latest_moderation_decisions.assert_called_once_with(
-            [1, 2, 3],
+        self.repository.list_public_listings.assert_called_once_with(
+            tuple(sorted(self.service.PUBLISHED_DECISIONS)),
         )
 
     def test_list_excludes_listings_without_moderation_decisions(self) -> None:
-        listing = self.make_listing(1)
-        self.repository.list_all.return_value = [listing]
-        self.repository.get_latest_moderation_decisions.return_value = {}
+        self.repository.list_public_listings.return_value = []
+        self.assertEqual(self.service.list_public_listings(), [])
 
-        result = self.service.list_public_listings()
+    def test_paged_list_fetches_one_extra_result_to_detect_more_pages(
+        self,
+    ) -> None:
+        self.repository.list_public_listings.return_value = [
+            self.make_listing(3),
+            self.make_listing(2),
+            self.make_listing(1),
+        ]
 
-        self.assertEqual(result, [])
+        result = self.service.list_public_listings(limit=2, offset=4)
+
+        self.assertEqual([listing.listing_id for listing in result], [3, 2, 1])
+        self.repository.list_public_listings.assert_called_once_with(
+            tuple(sorted(self.service.PUBLISHED_DECISIONS)),
+            limit=3,
+            offset=4,
+        )
 
     def test_list_hides_reserved_and_occupied_listings(self) -> None:
         available = self.make_listing(1)
-        reserved = self.make_listing(2, availability_status="reserved")
-        occupied = self.make_listing(3, availability_status="occupied")
-        self.repository.list_all.return_value = [
-            available,
-            reserved,
-            occupied,
-        ]
-        self.repository.get_latest_moderation_decisions.return_value = {
-            1: "approved",
-        }
+        self.repository.list_public_listings.return_value = [available]
 
         result = self.service.list_public_listings()
 
         self.assertEqual([listing.listing_id for listing in result], [1])
-        self.repository.get_latest_moderation_decisions.assert_called_once_with(
-            [1],
-        )
 
     def test_list_hides_listings_without_an_open_vacancy_history(self) -> None:
         open_listing = self.make_listing(1)
         open_listing.vacancies = [SimpleNamespace(status="open")]
-        upcoming_listing = self.make_listing(2)
-        upcoming_listing.vacancies = [SimpleNamespace(status="upcoming")]
-        paused_listing = self.make_listing(3)
-        paused_listing.vacancies = [SimpleNamespace(status="paused")]
-        historical_listing = self.make_listing(4)
-        historical_listing.vacancies = [
-            SimpleNamespace(status="filled"),
-            SimpleNamespace(status="cancelled"),
-            SimpleNamespace(status="expired"),
-        ]
-        self.repository.list_all.return_value = [
-            open_listing,
-            upcoming_listing,
-            paused_listing,
-            historical_listing,
-        ]
-        self.repository.get_latest_moderation_decisions.return_value = {
-            1: "approved",
-            2: "approved",
-            3: "approved",
-            4: "approved",
-        }
+        self.repository.list_public_listings.return_value = [open_listing]
 
         result = self.service.list_public_listings()
 
@@ -138,11 +108,7 @@ class ListingServiceTests(unittest.TestCase):
         outside = self.make_listing(2)
         outside.latitude = -29.06
         outside.longitude = 24
-        self.repository.list_all.return_value = [nearby, outside]
-        self.repository.get_latest_moderation_decisions.return_value = {
-            1: "approved",
-            2: "approved",
-        }
+        self.repository.list_public_listings.return_value = [nearby, outside]
 
         result = self.service.list_public_listings(
             center=(-29, 24),
@@ -154,15 +120,41 @@ class ListingServiceTests(unittest.TestCase):
         self.assertFalse(hasattr(result[0], "latitude"))
         self.google_places.get_location.assert_not_called()
 
+    def test_radius_pagination_applies_offset_after_distance_filtering(
+        self,
+    ) -> None:
+        first = self.make_listing(1)
+        first.latitude, first.longitude = -29.01, 24
+        second = self.make_listing(2)
+        second.latitude, second.longitude = -29.02, 24
+        outside = self.make_listing(3)
+        outside.latitude, outside.longitude = -30, 24
+        self.repository.list_public_listings.return_value = [
+            first,
+            second,
+            outside,
+        ]
+
+        result = self.service.list_public_listings(
+            center=(-29, 24),
+            radius_km=5,
+            limit=1,
+            offset=1,
+        )
+
+        self.assertEqual([listing.listing_id for listing in result], [2])
+        self.repository.list_public_listings.assert_called_once_with(
+            tuple(sorted(self.service.PUBLISHED_DECISIONS)),
+            limit=None,
+            offset=0,
+        )
+
     def test_radius_search_resolves_place_ids_and_includes_nearby_places(
         self,
     ) -> None:
         listing = self.make_listing(1)
         listing.google_place_id = "google-place-id"
-        self.repository.list_all.return_value = [listing]
-        self.repository.get_latest_moderation_decisions.return_value = {
-            1: "approved",
-        }
+        self.repository.list_public_listings.return_value = [listing]
         self.google_places.get_location.return_value = (-29.04, 24)
 
         result = self.service.list_public_listings(
@@ -183,10 +175,7 @@ class ListingServiceTests(unittest.TestCase):
         self,
     ) -> None:
         listing = self.make_listing(1)
-        self.repository.list_all.return_value = [listing]
-        self.repository.get_latest_moderation_decisions.return_value = {
-            1: "approved",
-        }
+        self.repository.list_public_listings.return_value = [listing]
 
         result = self.service.list_public_listings(
             center=(-29, 24),
@@ -200,14 +189,11 @@ class ListingServiceTests(unittest.TestCase):
         self,
     ) -> None:
         inactive = self.make_listing(1, status="draft")
-        self.repository.list_all.return_value = [inactive]
+        self.repository.list_public_listings.return_value = []
 
         result = self.service.list_public_listings()
 
         self.assertEqual(result, [])
-        self.repository.get_latest_moderation_decisions.assert_called_once_with(
-            [],
-        )
 
     def test_get_returns_approved_listing_with_future_availability(self) -> None:
         listing = self.make_listing(

@@ -293,6 +293,12 @@ class TenantJourneyAnalyticsServiceTests(unittest.TestCase):
         self.assertEqual(report.counts.enquiries, 3)
         self.assertEqual(report.counts.viewings_arranged, 2)
         self.assertEqual(report.counts.successful_rental_outcomes, 1)
+        coverage = {item.event: item for item in report.event_coverage}
+        self.assertFalse(coverage["saved_search_execution"].available)
+        self.assertIn(
+            "not treated as a vacancy discovery",
+            coverage["saved_search_execution"].limitation,
+        )
 
         self.assertEqual(report.metrics.profile_completion.numerator, 1)
         self.assertEqual(report.metrics.profile_completion.denominator, 2)
@@ -314,6 +320,39 @@ class TenantJourneyAnalyticsServiceTests(unittest.TestCase):
         self.assertFalse(report.data_quality.profile_completion_event_available)
         self.assertNotIn("tenant_id", report.model_dump_json())
         self.assertNotIn("phone_no", report.model_dump_json())
+
+    def test_rented_lead_without_occupancy_is_not_a_successful_outcome(
+        self,
+    ) -> None:
+        lead = self.db.get(Lead, 602)
+        assert lead is not None
+        lead.stage = "RENTED"
+        lead.rented_at = datetime(2026, 1, 12, 12)
+        self.db.add(
+            LeadStageHistory(
+                history_id=704,
+                lead_id=602,
+                from_stage="VIEWING_SCHEDULED",
+                to_stage="RENTED",
+                actor_user_id=3,
+                changed_at=datetime(2026, 1, 12, 12),
+            ),
+        )
+        self.db.commit()
+
+        report = self.service.report(
+            date(2026, 1, 1),
+            date(2026, 1, 31),
+            "monthly",
+            now=datetime(2026, 1, 31, 12),
+        )
+
+        self.assertEqual(report.counts.enquiries, 3)
+        self.assertEqual(report.counts.successful_rental_outcomes, 1)
+        self.assertEqual(
+            report.metrics.viewing_to_successful_outcome.numerator,
+            1,
+        )
 
     def test_date_range_excludes_events_at_exclusive_end(self) -> None:
         self.db.add(
