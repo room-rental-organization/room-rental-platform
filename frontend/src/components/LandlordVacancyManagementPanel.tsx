@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 import {
@@ -22,6 +22,7 @@ import {
 } from "../api";
 import type { Listing } from "../types/listing";
 import TrustStatusLabel from "./TrustStatusLabel";
+import { vacancyError } from "../pages/inventoryVacancyActions";
 
 type LandlordVacancyManagementPanelProps = {
   accessToken: string;
@@ -33,6 +34,8 @@ type LandlordVacancyManagementPanelProps = {
   onMarkVacant: (listing: Listing) => void;
   onEditVacancy: (vacancy: Vacancy) => void;
   focusVacancyId?: number | null;
+  focusedOnly?: boolean;
+  openFocusedMatches?: boolean;
   onVacancyChanged: () => Promise<void>;
   refreshVersion: number;
 };
@@ -63,6 +66,27 @@ const emptySummary: VacancySummary = {
 };
 
 const activeStatuses = new Set(["upcoming", "open", "paused"]);
+
+export function getEligibleVacancyListings(
+  listings: Listing[],
+  vacancies: Vacancy[],
+  isVacancyDataAvailable: boolean,
+): Listing[] {
+  if (!isVacancyDataAvailable) {
+    return [];
+  }
+
+  const activeListingIds = new Set(
+    vacancies
+      .filter((vacancy) => activeStatuses.has(vacancy.status))
+      .map((vacancy) => vacancy.listing_id),
+  );
+  return listings.filter(
+    (listing) =>
+      listing.status === "active" &&
+      !activeListingIds.has(listing.listing_id),
+  );
+}
 
 function formatVacancyDate(value: string): string {
   const date = new Date(value.length === 10 ? `${value}T12:00:00` : value);
@@ -606,7 +630,7 @@ export function VacancyCard({
                   onClick={onPause}
                   type="button"
                 >
-                  Pause
+                  Pause vacancy
                 </button>
               </>
             )}
@@ -617,7 +641,7 @@ export function VacancyCard({
                 onClick={onResume}
                 type="button"
               >
-                Resume
+                Resume vacancy
               </button>
             )}
             <button
@@ -644,6 +668,8 @@ export default function LandlordVacancyManagementPanel({
   onMarkVacant,
   onEditVacancy,
   focusVacancyId = null,
+  focusedOnly = false,
+  openFocusedMatches = true,
   onVacancyChanged,
   refreshVersion,
 }: LandlordVacancyManagementPanelProps) {
@@ -663,6 +689,7 @@ export default function LandlordVacancyManagementPanel({
   const [selectedLeadId, setSelectedLeadId] = useState("");
   const [moveInDate, setMoveInDate] = useState("");
   const [isSubmittingFill, setIsSubmittingFill] = useState(false);
+  const mutationInFlight = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -711,31 +738,21 @@ export default function LandlordVacancyManagementPanel({
       return;
     }
     const frame = window.requestAnimationFrame(() => {
-      document
-        .getElementById(`landlord-vacancy-${focusVacancyId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const target = document.getElementById(`landlord-vacancy-${focusVacancyId}`);
+      if (focusedOnly) target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [focusVacancyId, isLoading, vacancies]);
+  }, [focusVacancyId, focusedOnly, isLoading, vacancies]);
 
   const listingById = useMemo(
     () => new Map(listings.map((listing) => [listing.listing_id, listing])),
     [listings],
   );
-  const activeListingIds = useMemo(
-    () =>
-      new Set(
-        vacancies
-          .filter((vacancy) => activeStatuses.has(vacancy.status))
-          .map((vacancy) => vacancy.listing_id),
-      ),
-    [vacancies],
-  );
-  const eligibleListings = listings.filter(
-    (listing) =>
-      isVacancyDataAvailable &&
-      listing.status === "active" &&
-      !activeListingIds.has(listing.listing_id),
+  const eligibleListings = getEligibleVacancyListings(
+    listings,
+    vacancies,
+    isVacancyDataAvailable,
   );
   const leadOptions =
     fillVacancy === null
@@ -767,27 +784,8 @@ export default function LandlordVacancyManagementPanel({
     }
   }
 
-  async function runVacancyAction(
-    vacancy: Vacancy,
-    action: (token: string, vacancyId: number) => Promise<Vacancy>,
-    successMessage: string,
-  ): Promise<void> {
-    setErrorMessage(null);
-    setNotice(null);
-    setUpdatingVacancyId(vacancy.vacancy_id);
-    try {
-      await action(accessToken, vacancy.vacancy_id);
-    } catch (error: unknown) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "Vacancy could not be updated. Please try again.",
-      );
-      setUpdatingVacancyId(null);
-      return;
-    }
-
-    setNotice(successMessage);
+  async function refreshVacancyRecords(): Promise<boolean> {
+    setIsVacancyDataAvailable(false);
     try {
       const [loadedVacancies, loadedSummary] = await Promise.all([
         getMyVacancies(accessToken),
@@ -795,19 +793,42 @@ export default function LandlordVacancyManagementPanel({
       ]);
       setVacancies(loadedVacancies);
       setSummary(loadedSummary);
+      setIsVacancyDataAvailable(true);
       await refreshAfterAction();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runVacancyAction(
+    vacancy: Vacancy,
+    action: (token: string, vacancyId: number) => Promise<Vacancy>,
+    successMessage: string,
+  ): Promise<void> {
+    if (mutationInFlight.current || isLoading || !isVacancyDataAvailable) return;
+    mutationInFlight.current = true;
+    setErrorMessage(null);
+    setNotice(null);
+    setUpdatingVacancyId(vacancy.vacancy_id);
+    try {
+      await action(accessToken, vacancy.vacancy_id);
+      setNotice(successMessage);
+      if (!(await refreshVacancyRecords())) {
+        setErrorMessage("Vacancy updated. Refresh vacancies before taking another action.");
+      }
     } catch (error: unknown) {
-      setErrorMessage(
-        error instanceof Error
-          ? `Vacancy updated, but its details could not refresh: ${error.message}`
-          : "Vacancy updated, but its details could not refresh.",
-      );
+      const refreshed = await refreshVacancyRecords();
+      setErrorMessage(vacancyError(error) + (refreshed
+        ? " Latest vacancy records are shown below." : " Refresh vacancies before taking another action."));
     } finally {
+      mutationInFlight.current = false;
       setUpdatingVacancyId(null);
     }
   }
 
   async function openFillDialog(vacancy: Vacancy): Promise<void> {
+    if (mutationInFlight.current || isLoading || !isVacancyDataAvailable) return;
     setFillVacancy(vacancy);
     setSelectedLeadId("");
     setMoveInDate(vacancy.availability_date);
@@ -831,6 +852,7 @@ export default function LandlordVacancyManagementPanel({
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
+    if (mutationInFlight.current || isLoading || !isVacancyDataAvailable) return;
     if (fillVacancy === null || selectedLeadId === "") {
       setErrorMessage("Select the tenant lead for this vacancy.");
       return;
@@ -843,6 +865,7 @@ export default function LandlordVacancyManagementPanel({
       return;
     }
 
+    mutationInFlight.current = true;
     setIsSubmittingFill(true);
     setErrorMessage(null);
     setNotice(null);
@@ -858,11 +881,12 @@ export default function LandlordVacancyManagementPanel({
         },
       );
     } catch (error: unknown) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "Occupancy could not be recorded. Please try again.",
-      );
+      setFillVacancy(null);
+      const refreshed = await refreshVacancyRecords();
+      setErrorMessage(vacancyError(error) + (refreshed
+        ? " Review the latest vacancy and tenant records before retrying."
+        : " Refresh vacancies before taking another action."));
+      mutationInFlight.current = false;
       setIsSubmittingFill(false);
       return;
     }
@@ -874,20 +898,11 @@ export default function LandlordVacancyManagementPanel({
         : "Vacancy filled and occupancy recorded.",
     );
     try {
-      const [loadedVacancies, loadedSummary] = await Promise.all([
-        getMyVacancies(accessToken),
-        getMyVacancySummary(accessToken),
-      ]);
-      setVacancies(loadedVacancies);
-      setSummary(loadedSummary);
-      await refreshAfterAction();
-    } catch (error: unknown) {
-      setErrorMessage(
-        error instanceof Error
-          ? `Occupancy was recorded, but vacancy details could not refresh: ${error.message}`
-          : "Occupancy was recorded, but vacancy details could not refresh.",
-      );
+      if (!(await refreshVacancyRecords())) {
+        setErrorMessage("Occupancy was recorded. Refresh vacancies before taking another action.");
+      }
     } finally {
+      mutationInFlight.current = false;
       setIsSubmittingFill(false);
     }
   }
@@ -938,15 +953,11 @@ export default function LandlordVacancyManagementPanel({
         <div className="landlord-section-heading">
           <div>
             <p className="landlord-section-eyebrow">ROOM LIFECYCLE</p>
-            <h2 id="landlord-vacancy-heading">Vacancy management</h2>
-            <p className="landlord-panel-subtitle">
-              Manage vacancy records for existing rooms without creating
-              duplicate listings.
-            </p>
+            <h2 id="landlord-vacancy-heading">{focusedOnly ? "Vacancy details" : "Vacancy records"}</h2>
           </div>
           <button
             className="secondary-button"
-            disabled={isLoading}
+            disabled={isLoading || updatingVacancyId !== null || isSubmittingFill}
             onClick={() => setReloadVersion((version) => version + 1)}
             type="button"
           >
@@ -991,16 +1002,16 @@ export default function LandlordVacancyManagementPanel({
           ))}
         </div>
 
-        <section
+        {!focusedOnly && <section
           aria-labelledby="eligible-rooms-heading"
           className="landlord-vacancy-eligible"
         >
           <div className="landlord-vacancy-section-heading">
             <div>
-              <h3 id="eligible-rooms-heading">Mark an existing room vacant</h3>
+              <h3 id="eligible-rooms-heading">Eligible rooms</h3>
               <p className="landlord-panel-subtitle">
-                Available rooms are shown here only when they have no upcoming,
-                open, or paused vacancy.
+                Only active rooms without an upcoming, open or paused vacancy
+                can be listed here.
               </p>
             </div>
           </div>
@@ -1035,12 +1046,13 @@ export default function LandlordVacancyManagementPanel({
                       {listing.address}
                     </span>
                     <small>
-                      Listing availability:{" "}
+                      Room availability:{" "}
                       {listing.availability_status ?? "available"}
                     </small>
                   </div>
                   <button
                     className="secondary-button"
+                    disabled={updatingVacancyId !== null || isSubmittingFill}
                     onClick={() => onMarkVacant(listing)}
                     type="button"
                   >
@@ -1050,14 +1062,20 @@ export default function LandlordVacancyManagementPanel({
               ))}
             </ul>
           )}
-        </section>
+        </section>}
 
+        {focusedOnly && !isLoading && isVacancyDataAvailable && !vacancies.some((vacancy) => vacancy.vacancy_id === focusVacancyId) && (
+          <p className="landlord-empty-state">This vacancy is unavailable to your account.</p>
+        )}
         {isLoading && (
           <p role="status">Loading your vacancy records...</p>
         )}
+        {!isLoading && !isVacancyDataAvailable && (updatingVacancyId !== null || isSubmittingFill) && (
+          <p role="status">Checking the latest vacancy records...</p>
+        )}
         {!isLoading &&
           isVacancyDataAvailable &&
-          summary.total_vacancies === 0 && (
+          !focusedOnly && summary.total_vacancies === 0 && (
           <p className="landlord-empty-state">
             No vacancy records yet. Mark an eligible room vacant to begin its
             vacancy history.
@@ -1068,8 +1086,9 @@ export default function LandlordVacancyManagementPanel({
             isVacancyDataAvailable &&
             vacancySections.map((section) => {
               const rows = vacancies.filter(
-                (vacancy) => vacancy.status === section.status,
+                (vacancy) => vacancy.status === section.status && (!focusedOnly || vacancy.vacancy_id === focusVacancyId),
               );
+              if (focusedOnly && rows.length === 0) return null;
               return (
                 <section
                   aria-labelledby={`vacancy-${section.status}-heading`}
@@ -1098,15 +1117,14 @@ export default function LandlordVacancyManagementPanel({
                                 (request) =>
                                   request.vacancy_id === vacancy.vacancy_id,
                               ).length;
-                        const updating =
-                          updatingVacancyId === vacancy.vacancy_id;
+                        const updating = updatingVacancyId !== null || isSubmittingFill;
                         return (
-                          <li id={`landlord-vacancy-${vacancy.vacancy_id}`} key={vacancy.vacancy_id}>
+                          <li id={`landlord-vacancy-${vacancy.vacancy_id}`} key={vacancy.vacancy_id} tabIndex={-1}>
                             <VacancyCard
                               accessToken={accessToken}
                               enquiryCount={enquiryCount}
                               focusMatches={
-                                focusVacancyId === vacancy.vacancy_id
+                                openFocusedMatches && focusVacancyId === vacancy.vacancy_id
                               }
                               isUpdating={updating}
                               key={`${vacancy.vacancy_id}-${vacancy.updated_at}`}
@@ -1167,6 +1185,9 @@ export default function LandlordVacancyManagementPanel({
             aria-modal="true"
             className="vacancy-modal"
             role="dialog"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !mutationInFlight.current) setFillVacancy(null);
+            }}
           >
             <div className="vacancy-modal-heading">
               <div>
@@ -1223,6 +1244,7 @@ export default function LandlordVacancyManagementPanel({
                 <label>
                   Tenant
                   <select
+                    autoFocus
                     onChange={(event) =>
                       setSelectedLeadId(event.currentTarget.value)
                     }

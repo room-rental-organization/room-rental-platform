@@ -197,13 +197,15 @@ export default function NotificationPreferencesPanel({
       <header className="notification-preferences-heading">
         <div>
           <p className="notification-preferences-eyebrow">YOUR CHOICES</p>
-          <h2 id="notification-preferences-heading">Notification settings</h2>
+          <h2 id="notification-preferences-heading">
+            Notification preferences
+          </h2>
         </div>
       </header>
       <p className="notification-preferences-intro">
-        Manage optional rental updates separately from account and security
-        notices. These settings do not change Ready-to-Move participation or
-        consent.
+        Choose which platform updates you receive and whether they arrive
+        in-app or by WhatsApp. These settings do not change Ready-to-Move
+        participation or consent.
       </p>
       {scheduleDraft !== null && (
         <form
@@ -395,14 +397,14 @@ export default function NotificationPreferencesPanel({
       ) : null}
 
       <p className="notification-preferences-whatsapp-help">
-        WhatsApp delivery requires a verified number and current WhatsApp
-        opt-in. Saved-search WhatsApp alerts also require opting in on each
-        saved search.{" "}
+        WhatsApp notifications require a verified number and current opt-in.
+        Saved-search alerts also require opting in on each saved search.
+        Conversation messaging is managed separately.{" "}
         <AppLink
           href="/conversations"
           onNavigate={onNavigate}
         >
-          Manage WhatsApp contact settings
+          Manage WhatsApp relay settings
         </AppLink>
       </p>
       <p className="notification-preferences-consent-note">

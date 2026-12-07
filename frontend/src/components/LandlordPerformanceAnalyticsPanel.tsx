@@ -213,7 +213,7 @@ export default function LandlordPerformanceAnalyticsPanel({
           </select>
         </label>
         <label>
-          Room listing
+          Room
           <select
             onChange={(event) =>
               setFilters((current) => {
@@ -228,7 +228,7 @@ export default function LandlordPerformanceAnalyticsPanel({
             }
             value={filters.listing_id ?? ""}
           >
-            <option value="">All my listings</option>
+            <option value="">All my rooms</option>
             {listings.map((listing) => (
               <option key={listing.listing_id} value={listing.listing_id}>
                 {listing.title} (#{listing.listing_id})
@@ -244,10 +244,10 @@ export default function LandlordPerformanceAnalyticsPanel({
       {report !== null && (
         <p className="landlord-analytics-scope">
           {report.scope.scope === "listing"
-            ? `Showing ${report.scope.listing_title ?? "selected listing"}`
+            ? `Showing ${report.scope.listing_title ?? "selected room"}`
             : report.scope.scope === "property"
               ? `Showing property at ${report.scope.property_address ?? "selected address"}`
-              : "Showing all listings you own"}
+              : "Showing all rooms you own"}
           {" · "}
           {report.reporting_period.start_date} to {report.reporting_period.end_date}
           {" · "}
@@ -313,7 +313,7 @@ export default function LandlordPerformanceAnalyticsPanel({
                 <table className="landlord-analytics-table">
                   <thead>
                     <tr>
-                      <th scope="col">Room listing</th>
+                      <th scope="col">Room</th>
                       <th scope="col">Vacancy</th>
                       <th scope="col">Status</th>
                       <th scope="col">Enquiries</th>

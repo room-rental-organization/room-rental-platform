@@ -19,6 +19,7 @@ type RentalInterestNotificationsPanelProps = {
   onOpenProfile?: () => void;
   compact?: boolean;
   onViewHistory?: () => void;
+  audience?: "tenant" | "landlord";
 };
 
 const HISTORY_PAGE_SIZE = 20;
@@ -43,6 +44,7 @@ export default function RentalInterestNotificationsPanel({
   onOpenProfile,
   compact = false,
   onViewHistory,
+  audience = "tenant",
 }: RentalInterestNotificationsPanelProps) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -244,6 +246,11 @@ export default function RentalInterestNotificationsPanel({
           )}
         </div>
       </div>
+      <p className="rental-interest-notification-intro">
+        {audience === "landlord"
+          ? "Review vacancy, enquiry and other platform activity. Future Tenant Interest registrations are managed separately."
+          : "Review updates about your enquiries, vacancy matches and saved searches."}
+      </p>
       {isLoading && (
         <p className="tenant-inline-state" role="status">
           Loading notifications…
@@ -280,8 +287,9 @@ export default function RentalInterestNotificationsPanel({
       )}
       {!isLoading && loadError === null && notifications.length === 0 && (
         <p className="rental-interest-empty-filter">
-          Enquiry updates and alerts about rooms that match your preferences
-          will appear here.
+          {audience === "landlord"
+            ? "Vacancy, enquiry and other landlord activity updates will appear here."
+            : "Updates about your enquiries, vacancy matches and saved searches will appear here."}
         </p>
       )}
       {notifications.length > 0 && (

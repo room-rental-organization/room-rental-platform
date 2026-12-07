@@ -11,6 +11,7 @@ from pydantic import (
 )
 
 from app.schemas.amenity import AmenityName
+from app.schemas.inventory import InventoryId
 
 
 ListingTitle = Annotated[
@@ -81,6 +82,10 @@ class ListingCreateRequest(BaseModel):
                 "Google Place IDs cannot be stored with coordinates.",
             )
         return self
+
+
+class LandlordListingCreateRequest(ListingCreateRequest):
+    rentable_space_id: InventoryId | None = None
 
 
 class ListingUpdateRequest(BaseModel):

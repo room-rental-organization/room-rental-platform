@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.models.listing import Listing, ListingPhoto
 from app.models.listing_moderation import ListingModeration
@@ -15,6 +15,7 @@ class ListingRepository:
     def list_for_landlord(self, landlord_id: int) -> list[Listing]:
         statement = (
             select(Listing)
+            .options(defer(Listing.rentable_space_id))
             .where(Listing.landlord_id == landlord_id)
             .order_by(Listing.created_at.desc(), Listing.listing_id.desc())
         )
@@ -80,6 +81,7 @@ class ListingRepository:
         statement = (
             select(Listing)
             .options(
+                defer(Listing.rentable_space_id),
                 selectinload(Listing.photos),
                 selectinload(Listing.amenities),
             )
@@ -96,6 +98,10 @@ class ListingRepository:
         if offset:
             statement = statement.offset(offset)
         return list(self._db.scalars(statement).all())
+
+    def get_public_by_id(self, listing_id: int) -> Listing | None:
+        # Public responses do not need inventory columns during schema rollout.
+        return self._db.get(Listing, listing_id, options=(defer(Listing.rentable_space_id),))
 
     def get_by_id(self, listing_id: int) -> Listing | None:
         return self._db.get(Listing, listing_id)

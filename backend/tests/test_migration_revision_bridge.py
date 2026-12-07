@@ -23,7 +23,7 @@ class MigrationRevisionBridgeTests(unittest.TestCase):
             set(merge.down_revision),
             {"20261127_26", "20261201_11"},
         )
-        self.assertEqual(self.script.get_heads(), ["20261203_03"])
+        self.assertEqual(self.script.get_heads(), ["20261207_02"])
         audit = self.script.get_revision("20261202_05")
         self.assertEqual(audit.down_revision, "20261202_04")
         permissions = self.script.get_revision("20261202_04")
@@ -38,6 +38,12 @@ class MigrationRevisionBridgeTests(unittest.TestCase):
         self.assertEqual(landlord_analytics_indexes.down_revision, "20261203_01")
         tenant_journey_indexes = self.script.get_revision("20261203_03")
         self.assertEqual(tenant_journey_indexes.down_revision, "20261203_02")
+        matching_execution_analytics = self.script.get_revision("20261203_04")
+        self.assertEqual(matching_execution_analytics.down_revision, "20261203_03")
+        inventory_foundation = self.script.get_revision("20261207_01")
+        self.assertEqual(inventory_foundation.down_revision, "20261203_04")
+        draft_batch = self.script.get_revision("20261207_02")
+        self.assertEqual(draft_batch.down_revision, "20261207_01")
 
 
 if __name__ == "__main__":

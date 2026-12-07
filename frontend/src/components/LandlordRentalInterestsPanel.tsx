@@ -425,7 +425,7 @@ export default function LandlordRentalInterestsPanel({
         <div>
           <p className="landlord-section-eyebrow">FUTURE AVAILABILITY</p>
           <h2 id="landlord-rental-interests-heading">
-            Manage future rental interest
+            Registered tenant interest
           </h2>
         </div>
         <span className="rental-interest-badge">
@@ -456,8 +456,8 @@ export default function LandlordRentalInterestsPanel({
           <div>
             <h3 id="opportunity-management-heading">Availability windows</h3>
             <p>
-              Only active, approved listings can accept future interest.
-              Listings keep their existing availability date and rent.
+              Only active, approved rooms can accept future interest.
+              Rooms keep their existing availability date and rent.
             </p>
           </div>
         </div>
@@ -473,7 +473,7 @@ export default function LandlordRentalInterestsPanel({
         )}
         {!isLoadingOpportunities && activeListings.length === 0 && (
           <p className="rental-interest-empty-filter">
-            You do not have an active listing yet. Once an approved listing is
+            You do not have an active room yet. Once an approved room is
             active, you can publish a future availability window here.
           </p>
         )}

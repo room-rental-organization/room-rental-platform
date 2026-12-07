@@ -83,6 +83,7 @@ class LandlordListingEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["listing_id"], 12)
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
         self.service.list_for_landlord.assert_called_once_with(8)
 
     def test_dashboard_uses_authenticated_landlord_id(self) -> None:

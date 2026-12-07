@@ -21,6 +21,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.landlord_listing import (
     ListingAvailabilityUpdate,
+    LandlordListingCreateRequest,
     ListingCreateRequest,
     ListingUpdateRequest,
 )
@@ -30,6 +31,7 @@ from app.schemas.landlord_performance_analytics import (
     LandlordPerformanceAnalyticsResponse,
 )
 from app.schemas.listing import LandlordListingResponse
+from app.services.inventory_service import InventoryConflictError, InventoryNotFoundError
 from app.services.landlord_dashboard_service import (
     LandlordBusinessDashboardService,
 )
@@ -168,9 +170,11 @@ def get_performance_analytics(
     response_model=list[LandlordListingResponse],
 )
 def list_my_listings(
+    response: Response,
     current_landlord: User = Depends(landlord_dependency),
     service: LandlordListingService = Depends(get_landlord_listing_service),
 ) -> list[LandlordListingResponse]:
+    response.headers["Cache-Control"] = "private, no-store"
     try:
         return service.list_for_landlord(current_landlord.user_id)
     except SQLAlchemyError as exc:
@@ -178,6 +182,7 @@ def list_my_listings(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Listing data is temporarily unavailable.",
+            headers={"Cache-Control": "private, no-store"},
         ) from exc
 
 
@@ -187,12 +192,25 @@ def list_my_listings(
     status_code=status.HTTP_201_CREATED,
 )
 def create_listing(
-    changes: ListingCreateRequest,
+    changes: LandlordListingCreateRequest,
     current_landlord: User = Depends(landlord_dependency),
     service: LandlordListingService = Depends(get_landlord_listing_service),
 ) -> LandlordListingResponse:
+    draft = ListingCreateRequest.model_validate(
+        changes.model_dump(exclude={"rentable_space_id"}),
+    )
     try:
-        return service.create_listing(current_landlord.user_id, changes)
+        if changes.rentable_space_id is None:
+            return service.create_listing(current_landlord.user_id, draft)
+        return service.create_listing(
+            current_landlord.user_id,
+            draft,
+            rentable_space_id=changes.rentable_space_id,
+        )
+    except InventoryNotFoundError:
+        raise HTTPException(404, "Inventory resource not found.") from None
+    except InventoryConflictError as exc:
+        raise HTTPException(409, str(exc)) from None
     except ListingAreaNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -204,7 +222,7 @@ def create_listing(
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:
-        logger.exception("Failed to create listing")
+        logger.warning("Failed to create listing")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Listing could not be created right now.",

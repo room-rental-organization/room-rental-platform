@@ -110,7 +110,7 @@ class ListingService:
         self,
         listing_id: int,
     ) -> PublicListingResponse | None:
-        listing = self._repository.get_by_id(listing_id)
+        listing = self._repository.get_public_by_id(listing_id)
         if listing is None or not self._is_published(listing):
             return None
 
@@ -129,7 +129,7 @@ class ListingService:
         self,
         listing_id: int,
     ) -> PublicListingLocationResponse | None:
-        listing = self._repository.get_by_id(listing_id)
+        listing = self._repository.get_public_by_id(listing_id)
         if listing is None or not self._is_published(listing):
             return None
 

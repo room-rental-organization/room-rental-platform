@@ -200,7 +200,7 @@ class ListingServiceTests(unittest.TestCase):
             1,
             date_available=date(2026, 10, 29),
         )
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "approved",
         }
@@ -212,7 +212,7 @@ class ListingServiceTests(unittest.TestCase):
 
     def test_get_returns_approved_listing(self) -> None:
         listing = self.make_listing(1)
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "approved",
         }
@@ -226,7 +226,7 @@ class ListingServiceTests(unittest.TestCase):
         listing = self.make_listing(1)
         listing.latitude = -26.204167
         listing.longitude = 28.047305
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "approved",
         }
@@ -243,7 +243,7 @@ class ListingServiceTests(unittest.TestCase):
         self,
     ) -> None:
         listing = self.make_listing(1)
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "approved",
         }
@@ -257,7 +257,7 @@ class ListingServiceTests(unittest.TestCase):
     def test_google_place_location_is_resolved_and_rounded_on_demand(self) -> None:
         listing = self.make_listing(1)
         listing.google_place_id = "google-place-id"
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "approved",
         }
@@ -281,7 +281,7 @@ class ListingServiceTests(unittest.TestCase):
     ) -> None:
         listing = self.make_listing(1)
         listing.google_place_id = "google-place-id"
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "rejected",
         }
@@ -294,7 +294,7 @@ class ListingServiceTests(unittest.TestCase):
     ) -> None:
         listing = self.make_listing(1)
         listing.google_place_id = "google-place-id"
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "approved",
         }
@@ -307,7 +307,7 @@ class ListingServiceTests(unittest.TestCase):
 
     def test_get_excludes_unapproved_listing(self) -> None:
         listing = self.make_listing(1)
-        self.repository.get_by_id.return_value = listing
+        self.repository.get_public_by_id.return_value = listing
         self.repository.get_latest_moderation_decisions.return_value = {
             1: "rejected",
         }
@@ -317,7 +317,7 @@ class ListingServiceTests(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_get_returns_none_for_missing_listing(self) -> None:
-        self.repository.get_by_id.return_value = None
+        self.repository.get_public_by_id.return_value = None
 
         result = self.service.get_public_listing(999)
 

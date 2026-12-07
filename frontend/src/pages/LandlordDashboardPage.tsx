@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ChangeEvent } from "react";
 
 import {
+  ApiError,
   createListing,
+  getMyInventoryRoom,
+  getMyProperty,
   getAmenities,
   getAreas,
   getReceivedContactRequests,
   getMyListings,
+  getListingVacancyHistory,
   respondToContactRequest,
   submitListing,
   resolveArea,
@@ -23,6 +27,7 @@ import {
   getMyLeadSummary,
   getMyTrustVerifications,
   type ContactRequest,
+  type InventoryRoomRead,
   type LeadConversionSummary,
   type ListingAvailability,
   type TrustVerificationRequest,
@@ -47,6 +52,15 @@ import type {
   Listing,
   ListingCreateRequest,
 } from "../types/listing";
+import LandlordInventoryPage, { type InventoryView } from "./LandlordInventoryPage";
+import { duplicateTargetPath, focusedVacancyPath, listingManagementPath, propertyPath, PROPERTIES_PATH } from "./inventoryRoutes";
+import AdvertisementSaveFeedback from "./AdvertisementSaveFeedback";
+import { AdvertisementReadFeedback } from "./AdvertisementTargetPicker";
+import { advertisementRoomTypes as roomTypes, isAdvertisementSource, isEligibleAdvertisementRoom, isRoomType, readAdvertisementSources } from "./advertisementDuplication";
+import { useDuplicateAdvertisementSave } from "./useDuplicateAdvertisementSave";
+import { canCreateQuickVacancy, vacancyError } from "./inventoryVacancyActions";
+import { registrationError } from "./inventoryRegistrationFields";
+import { useInventoryQuery } from "./useInventoryQuery";
 import "./LandlordDashboardPage.css";
 
 type LandlordDashboardPageProps = {
@@ -55,7 +69,17 @@ type LandlordDashboardPageProps = {
   onProfileUpdated: (profile: UserProfile) => void;
   profile: UserProfile;
   onSignOut: () => void;
+  onInventoryReauthenticate?: () => void;
+  initialView?: Exclude<DashboardView, "editor">;
+  inventoryView?: InventoryView;
+  advertiseRoomId?: number;
+  duplicateAdvertisement?: { roomId: number; sourceId?: number };
+  draftToEditId?: number;
+  focusedVacancy?: { vacancyId: number; propertyId: number };
 };
+
+type QuickVacancyTarget = { roomId: number; propertyId: number; listingId: number; today: string };
+type VacancyFormCheck = { kind: "ready" | "refresh" | "changed"; vacancyId?: number };
 
 type ListingFormFields = {
   areaName: string;
@@ -97,20 +121,6 @@ const emptyForm: ListingFormFields = {
   dateAvailable: "",
   amenities: [],
 };
-
-const roomTypes: Array<{
-  value: ListingCreateRequest["room_type"];
-  label: string;
-}> = [
-  { value: "single_room", label: "Single room" },
-  { value: "shared_room", label: "Shared room" },
-  { value: "bachelor_flat", label: "Bachelor flat" },
-  { value: "self_contained", label: "Self-contained" },
-];
-
-function isRoomType(value: string): value is ListingCreateRequest["room_type"] {
-  return roomTypes.some((roomType) => roomType.value === value);
-}
 
 function isListingAvailability(
   value: string,
@@ -189,8 +199,55 @@ export default function LandlordDashboardPage({
   onProfileUpdated,
   profile,
   onSignOut,
+  onInventoryReauthenticate,
+  initialView = "overview",
+  inventoryView,
+  advertiseRoomId,
+  duplicateAdvertisement,
+  draftToEditId,
+  focusedVacancy,
 }: LandlordDashboardPageProps) {
-  const [activeView, setActiveView] = useState<DashboardView>("overview");
+  const [activeView, setActiveView] = useState<DashboardView>(advertiseRoomId === undefined ? initialView : "editor");
+  const showInventory = inventoryView !== undefined;
+  const duplicating = duplicateAdvertisement !== undefined;
+  const duplicateSave = useDuplicateAdvertisementSave(accessToken, duplicateAdvertisement?.roomId);
+  const [chosenSource, setChosenSource] = useState(duplicateAdvertisement?.sourceId ?? null);
+  const [appliedSource, setAppliedSource] = useState<number | null>(null);
+  const [reviewedSuggestions, setReviewedSuggestions] = useState(false);
+  const [showTargetMap, setShowTargetMap] = useState(false);
+  const targetTitle = useRef<HTMLInputElement>(null);
+  const inventoryPropertyId = inventoryView?.kind === "property" ? inventoryView.propertyId : null;
+  const draftOpened = useRef(false);
+  const listingSaveInFlight = useRef(false);
+  const [advertSignInRequired, setAdvertSignInRequired] = useState(false);
+  const loadAdvertRoom = useCallback(async (signal: AbortSignal) => {
+    if (advertiseRoomId === undefined) return null;
+    const { data: room } = await getMyInventoryRoom(accessToken, advertiseRoomId, signal);
+    const parent = isEligibleAdvertisementRoom(room) && room.property_id !== null
+      ? (await getMyProperty(accessToken, room.property_id, signal)).data : null;
+    return { room, ready: parent !== null && parent.archived_at === null };
+  }, [accessToken, advertiseRoomId]);
+  const advertRoomQuery = useInventoryQuery(loadAdvertRoom);
+  const advertSelection = advertRoomQuery.result.status === "success" ? advertRoomQuery.result.data : null;
+  const linkedAdvert = advertSelection?.room.listing_id;
+  const advertError = advertRoomQuery.result.status === "error" ? advertRoomQuery.result.error : null;
+  const advertBackPath = advertSelection?.room.property_id != null
+    ? propertyPath(advertSelection.room.property_id) : PROPERTIES_PATH;
+
+  useEffect(() => {
+    if (!duplicating && linkedAdvert != null) onNavigate(listingManagementPath(linkedAdvert));
+  }, [duplicating, linkedAdvert, onNavigate]);
+  const canLoadSources = duplicating && advertSelection?.ready === true;
+  const loadSources = useCallback((signal: AbortSignal) =>
+    canLoadSources ? readAdvertisementSources(accessToken, signal) : Promise.resolve([]),
+  [accessToken, canLoadSources]);
+  const sources = useInventoryQuery(loadSources);
+  const sourceOptions = sources.result.status === "success" ? sources.result.data : [];
+  const selectedSource = sourceOptions.find((source) => source.id === chosenSource);
+  const sourceReviewed = selectedSource !== undefined && selectedSource.id === appliedSource && reviewedSuggestions;
+  useEffect(() => {
+    if (appliedSource !== null) targetTitle.current?.focus();
+  }, [appliedSource]);
   const [listings, setListings] = useState<Listing[]>([]);
   const [contactRequests, setContactRequests] = useState<ContactRequest[]>([]);
   const [accountProfile, setAccountProfile] = useState(profile);
@@ -229,6 +286,17 @@ export default function LandlordDashboardPage({
   const [vacancyRent, setVacancyRent] = useState("");
   const [vacancyOpenImmediately, setVacancyOpenImmediately] = useState(false);
   const [isSavingVacancy, setIsSavingVacancy] = useState(false);
+  const [quickTarget, setQuickTarget] = useState<QuickVacancyTarget | null>(null);
+  const [quickLoadingId, setQuickLoadingId] = useState<number | null>(null);
+  const [inventoryRentalRefresh, setInventoryRentalRefresh] = useState(0);
+  const [quickFeedback, setQuickFeedback] = useState<{
+    propertyId: number; message: string; error?: boolean; signIn?: boolean;
+  } | null>(null);
+  const [vacancyFormCheck, setVacancyFormCheck] = useState<VacancyFormCheck>({ kind: "ready" });
+  const [vacancySignInRequired, setVacancySignInRequired] = useState(false);
+  const vacancyRequest = useRef(false);
+  const quickOpening = useRef<AbortController | null>(null);
+  const vacancyDialog = useRef<HTMLDivElement>(null);
   const [editingVacancyRecord, setEditingVacancyRecord] =
     useState<Vacancy | null>(null);
   const [vacancyRefreshVersion, setVacancyRefreshVersion] = useState(0);
@@ -259,7 +327,70 @@ export default function LandlordDashboardPage({
   const [trustError, setTrustError] = useState<string | null>(null);
   const [isLoadingTrust, setIsLoadingTrust] = useState(true);
 
+  useEffect(() => {
+    setQuickLoadingId(null);
+    return () => {
+      quickOpening.current?.abort();
+      quickOpening.current = null;
+    };
+  }, [accessToken, inventoryPropertyId]);
+
+  useEffect(() => {
+    if (quickTarget !== null && quickTarget.propertyId !== inventoryPropertyId) {
+      setVacancyListing(null);
+      setQuickTarget(null);
+    }
+  }, [inventoryPropertyId, quickTarget]);
+
+  useEffect(() => {
+    if (vacancyListing === null) return;
+    const previous = document.activeElement;
+    const dialog = vacancyDialog.current;
+    if (dialog === null) return;
+    dialog.querySelector<HTMLElement>('input[type="date"]')?.focus();
+    function handleKey(event: KeyboardEvent) {
+      if (event.key === "Escape" && !vacancyRequest.current) {
+        event.preventDefault();
+        setVacancyListing(null);
+        setEditingVacancyRecord(null);
+        setQuickTarget(null);
+      }
+      if (event.key !== "Tab" || dialog === null) return;
+      const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input:not(:disabled), a[href]",
+      )).filter((control) => control.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+    dialog.addEventListener("keydown", handleKey);
+    return () => {
+      dialog.removeEventListener("keydown", handleKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, [vacancyListing]);
+
+  useEffect(() => {
+    if (vacancyFormCheck.kind === "changed") {
+      vacancyDialog.current?.querySelector<HTMLAnchorElement>("a.inventory-link")?.focus();
+    }
+  }, [vacancyFormCheck.kind]);
+
   function openWorkspace(view: DashboardView): void {
+    if (showInventory || advertiseRoomId !== undefined || draftToEditId !== undefined || focusedVacancy !== undefined) {
+      const path = view === "overview" ? "/landlord"
+        : view === "listings" ? "/landlord/rooms"
+        : view === "vacancies" ? "/landlord/vacancies"
+        : "/landlord#" + view;
+      onNavigate(path);
+      return;
+    }
     setActiveView(view);
     if (view === "overview") {
       setOverviewRefreshVersion((version) => version + 1);
@@ -321,12 +452,13 @@ export default function LandlordDashboardPage({
   }, [form.areaName]);
 
   useEffect(() => {
+    if (showInventory) return;
     let active = true;
 
     async function loadDashboard(): Promise<void> {
       try {
         const [myListings, availableAmenities] = await Promise.all([
-          getMyListings(accessToken),
+          duplicating ? Promise.resolve([]) : getMyListings(accessToken),
           getAmenities(),
         ]);
         if (active) {
@@ -348,9 +480,10 @@ export default function LandlordDashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken]);
+  }, [accessToken, duplicating, showInventory]);
 
   useEffect(() => {
+    if (showInventory) return;
     let active = true;
     async function loadOverviewVacancies(): Promise<void> {
       setIsLoadingOverviewVacancies(true);
@@ -380,9 +513,10 @@ export default function LandlordDashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, overviewRefreshVersion]);
+  }, [accessToken, overviewRefreshVersion, showInventory]);
 
   useEffect(() => {
+    if (showInventory) return;
     let active = true;
     async function loadOverviewLeads(): Promise<void> {
       setIsLoadingOverviewLeads(true);
@@ -407,9 +541,10 @@ export default function LandlordDashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, overviewRefreshVersion]);
+  }, [accessToken, overviewRefreshVersion, showInventory]);
 
   useEffect(() => {
+    if (showInventory) return;
     let active = true;
     async function loadTrustRequests(): Promise<void> {
       setIsLoadingTrust(true);
@@ -433,7 +568,7 @@ export default function LandlordDashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken]);
+  }, [accessToken, showInventory]);
 
   useEffect(() => {
     setAccountProfile(profile);
@@ -444,6 +579,7 @@ export default function LandlordDashboardPage({
   }, [profile]);
 
   useEffect(() => {
+    if (showInventory) return;
     let active = true;
 
     async function loadContactRequests(): Promise<void> {
@@ -468,7 +604,17 @@ export default function LandlordDashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken]);
+  }, [accessToken, showInventory]);
+
+  useEffect(() => {
+    const fragment = window.location.hash;
+    if (showInventory || activeView !== "listings" || isLoading || !/^#landlord-listing-\d+$/.test(fragment)) {
+      return;
+    }
+    const listing = document.getElementById(fragment.slice(1));
+    listing?.focus({ preventScroll: true });
+    listing?.scrollIntoView({ block: "start" });
+  }, [activeView, isLoading, showInventory]);
 
   async function refreshContactRequests(): Promise<void> {
     setIsLoadingContactRequests(true);
@@ -519,10 +665,14 @@ export default function LandlordDashboardPage({
     field: keyof ListingFormFields,
     value: string,
   ): void {
+    if (duplicateSave.locked) return;
+    setReviewedSuggestions(false);
     setForm((current) => ({ ...current, [field]: value }));
   }
 
   function updateAddress(value: string): void {
+    if (duplicateSave.locked) return;
+    setReviewedSuggestions(false);
     setMapSearchAddress(value);
     setForm((current) => ({
       ...current,
@@ -538,6 +688,8 @@ export default function LandlordDashboardPage({
   }
 
   function selectAddress(result: GoogleAddressSelection): void {
+    if (duplicateSave.locked) return;
+    setReviewedSuggestions(false);
     setMapSearchAddress(result.displayAddress ?? result.address);
     setForm((current) => ({
       ...current,
@@ -549,6 +701,8 @@ export default function LandlordDashboardPage({
   }
 
   function updateMapPoint(point: MapPoint): void {
+    if (duplicateSave.locked) return;
+    setReviewedSuggestions(false);
     setForm((current) => ({
       ...current,
       googlePlaceId: null,
@@ -557,7 +711,7 @@ export default function LandlordDashboardPage({
     }));
   }
 
-  function startEditing(listing: Listing): void {
+  const startEditing = useCallback((listing: Listing): void => {
     setMapSearchAddress(listing.address);
     setEditingListingId(listing.listing_id);
     setActiveView("editor");
@@ -581,9 +735,26 @@ export default function LandlordDashboardPage({
     setErrorMessage(null);
     setNotice(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
+  }, [areas]);
+
+  useEffect(() => {
+    if (draftToEditId === undefined || isLoading || draftOpened.current) return;
+    draftOpened.current = true;
+    const listing = listings.find((item) => item.listing_id === draftToEditId);
+    if (listing?.status === "draft") startEditing(listing);
+    else if (listing !== undefined) onNavigate(listingManagementPath(listing.listing_id));
+    else setErrorMessage("This draft is unavailable to your account.");
+  }, [draftToEditId, isLoading, listings, onNavigate, startEditing]);
 
   function cancelEditing(): void {
+    if (advertiseRoomId !== undefined) {
+      onNavigate(advertBackPath);
+      return;
+    }
+    if (draftToEditId !== undefined) {
+      onNavigate(listingManagementPath(draftToEditId));
+      return;
+    }
     setMapSearchAddress("");
     setEditingListingId(null);
     setForm(emptyForm);
@@ -592,8 +763,26 @@ export default function LandlordDashboardPage({
     setNotice(null);
   }
 
+  function listingInput(areaId: number, roomType: ListingCreateRequest["room_type"]): ListingCreateRequest {
+    return {
+      area_id: areaId,
+      title: form.title,
+      description: form.description,
+      room_type: roomType,
+      monthly_rent: form.monthlyRent,
+      deposit_amount: form.depositAmount,
+      address: form.address,
+      google_place_id: form.googlePlaceId,
+      latitude: form.googlePlaceId === null ? form.latitude : null,
+      longitude: form.googlePlaceId === null ? form.longitude : null,
+      date_available: form.dateAvailable,
+      amenities: form.amenities,
+    };
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (listingSaveInFlight.current || (advertiseRoomId !== undefined && !advertSelection?.ready)) return;
     if (form.areaName.trim() === "") {
       setErrorMessage("Enter the area or suburb for this room.");
       return;
@@ -607,6 +796,24 @@ export default function LandlordDashboardPage({
       return;
     }
 
+    if (duplicating) {
+      if (!sourceReviewed || duplicateSave.locked || !advertSelection?.ready || advertSelection.room.property_id === null) return;
+      const area = areaChoices.find((item) => item.name.trim().toLowerCase() === form.areaName.trim().toLowerCase());
+      if (!area) {
+        setErrorMessage("Choose an existing area or suburb from the suggestions.");
+        return;
+      }
+      if (!form.title.trim() || !form.description.trim() || !form.dateAvailable) {
+        setErrorMessage("Enter a title, description and advertised availability date.");
+        return;
+      }
+      setErrorMessage(null);
+      duplicateSave.submit(listingInput(area.area_id, form.roomType), advertSelection.room.property_id);
+      return;
+    }
+
+    listingSaveInFlight.current = true;
+    setAdvertSignInRequired(false);
     setIsSaving(true);
     setErrorMessage(null);
     setNotice(null);
@@ -618,26 +825,21 @@ export default function LandlordDashboardPage({
           ? current
           : [...current, area],
       );
-      const payload: ListingCreateRequest = {
-        area_id: area.area_id,
-        title: form.title,
-        description: form.description,
-        room_type: form.roomType,
-        monthly_rent: form.monthlyRent,
-        deposit_amount: form.depositAmount,
-        address: form.address,
-        google_place_id: form.googlePlaceId,
-        latitude: form.googlePlaceId === null ? form.latitude : null,
-        longitude: form.googlePlaceId === null ? form.longitude : null,
-        date_available: form.dateAvailable,
-        amenities: form.amenities,
-      };
+      const payload = listingInput(area.area_id, form.roomType);
 
       if (editingListingId === null) {
-        await createListing(accessToken, payload);
-        setNotice("Your listing was saved as a draft.");
+        const listing = await createListing(accessToken, payload, advertiseRoomId);
+        if (advertiseRoomId !== undefined) {
+          onNavigate(listingManagementPath(listing.listing_id));
+          return;
+        }
+        setNotice("Your room was saved as a draft.");
       } else {
         await updateListing(accessToken, editingListingId, payload);
+        if (draftToEditId !== undefined) {
+          onNavigate(listingManagementPath(editingListingId));
+          return;
+        }
         setNotice("Your changes were saved as a draft.");
       }
       setEditingListingId(null);
@@ -646,13 +848,21 @@ export default function LandlordDashboardPage({
       await refreshListings();
       setActiveView("listings");
     } catch (error: unknown) {
-      setErrorMessage(getErrorMessage(error));
+      setErrorMessage(advertiseRoomId === undefined ? getErrorMessage(error) : registrationError(error, false));
+      if (advertiseRoomId !== undefined && error instanceof ApiError) {
+        if (error.statusCode === 401) setAdvertSignInRequired(true);
+        if (error.statusCode === 409) advertRoomQuery.retry();
+      }
     } finally {
+      listingSaveInFlight.current = false;
       setIsSaving(false);
     }
   }
 
   function startMarkVacant(listing: Listing): void {
+    setQuickTarget(null);
+    setVacancyFormCheck({ kind: "ready" });
+    setVacancySignInRequired(false);
     setEditingVacancyRecord(null);
     setVacancyListing(listing);
     setVacancyAvailabilityDate(listing.date_available);
@@ -660,6 +870,55 @@ export default function LandlordDashboardPage({
     setVacancyOpenImmediately(false);
     setErrorMessage(null);
     setNotice(null);
+  }
+
+  async function getQuickRoom(roomId: number, propertyId: number, signal?: AbortSignal) {
+    const [{ data: room }, { data: property }] = await Promise.all([
+      getMyInventoryRoom(accessToken, roomId, signal),
+      getMyProperty(accessToken, propertyId, signal),
+    ]);
+    return {
+      room,
+      eligible: room.property_id === propertyId && canCreateQuickVacancy(room, property.archived_at === null),
+    };
+  }
+
+  async function startQuickVacancy(room: InventoryRoomRead): Promise<void> {
+    const { property_id: propertyId, listing_id: listingId, rentable_space_id: roomId } = room;
+    if (propertyId === null || listingId === null || inventoryPropertyId !== propertyId
+      || quickOpening.current !== null || vacancyRequest.current || vacancyListing !== null) return;
+    const controller = new AbortController();
+    quickOpening.current = controller;
+    setQuickLoadingId(roomId);
+    setQuickFeedback(null);
+    try {
+      const [latest, ownedListings] = await Promise.all([
+        getQuickRoom(roomId, propertyId, controller.signal),
+        getMyListings(accessToken, controller.signal),
+      ]);
+      if (controller.signal.aborted) return;
+      const listing = ownedListings.find((item) => item.listing_id === listingId && item.status === "active");
+      if (!latest.eligible || latest.room.listing_id !== listingId || listing === undefined) {
+        setQuickFeedback({ propertyId, message: "This room changed. Review its latest rental state.", error: true });
+        setInventoryRentalRefresh((version) => version + 1);
+        return;
+      }
+      startMarkVacant(listing);
+      const today = latest.room.rental_state.as_of_date;
+      setQuickTarget({ roomId, propertyId, listingId, today });
+      if (listing.date_available < today) setVacancyAvailabilityDate(today);
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) {
+        setQuickFeedback({
+          propertyId, message: vacancyError(error), error: true, signIn: error instanceof ApiError && error.statusCode === 401,
+        });
+      }
+    } finally {
+      if (quickOpening.current === controller) {
+        quickOpening.current = null;
+        setQuickLoadingId(null);
+      }
+    }
   }
 
   function startEditingVacancy(vacancy: Vacancy): void {
@@ -670,6 +929,9 @@ export default function LandlordDashboardPage({
       setErrorMessage("The room for this vacancy could not be loaded.");
       return;
     }
+    setQuickTarget(null);
+    setVacancyFormCheck({ kind: "ready" });
+    setVacancySignInRequired(false);
     setEditingVacancyRecord(vacancy);
     setVacancyListing(listing);
     setVacancyAvailabilityDate(vacancy.availability_date);
@@ -680,20 +942,64 @@ export default function LandlordDashboardPage({
   }
 
   function closeMarkVacant(): void {
-    if (isSavingVacancy) {
-      return;
-    }
+    if (vacancyRequest.current) return;
     setVacancyListing(null);
     setEditingVacancyRecord(null);
+    setQuickTarget(null);
+  }
+
+  function refreshRentalViews() {
+    setInventoryRentalRefresh((version) => version + 1);
+    setVacancyRefreshVersion((version) => version + 1);
+    setOverviewRefreshVersion((version) => version + 1);
+  }
+
+  async function checkVacancyAfterFailure(message: string): Promise<void> {
+    if (vacancyListing === null) return;
+    setVacancyFormCheck({ kind: "refresh" });
+    try {
+      let check: VacancyFormCheck;
+      if (quickTarget !== null) {
+        const latest = await getQuickRoom(quickTarget.roomId, quickTarget.propertyId);
+        const vacancyId = latest.room.rental_state?.active_vacancy?.vacancy_id;
+        const unchanged = latest.eligible && latest.room.listing_id === quickTarget.listingId;
+        check = { kind: unchanged ? "ready" : "changed", vacancyId };
+      } else {
+        const records = await getListingVacancyHistory(accessToken, vacancyListing.listing_id);
+        const active = records.find((record) => ["upcoming", "open", "paused"].includes(record.status));
+        const canRetry = editingVacancyRecord === null
+          ? active === undefined : active?.vacancy_id === editingVacancyRecord.vacancy_id;
+        check = { kind: canRetry ? "ready" : "changed", vacancyId: active?.vacancy_id };
+      }
+      setVacancyFormCheck(check);
+      const recovery = check.kind === "changed" && check.vacancyId !== undefined
+        ? " An active vacancy exists for this room. Open it to continue."
+        : " Review the current state before continuing.";
+      setErrorMessage(message + " The latest vacancy state has been checked." + recovery);
+      refreshRentalViews();
+    } catch (error: unknown) {
+      if (error instanceof ApiError && error.statusCode === 401) setVacancySignInRequired(true);
+      setErrorMessage(message + " Refresh vacancy state before trying again.");
+    }
+  }
+
+  async function refreshVacancyForm(): Promise<void> {
+    if (vacancyRequest.current) return;
+    vacancyRequest.current = true;
+    setIsSavingVacancy(true);
+    try {
+      await checkVacancyAfterFailure("The previous submission needs review.");
+    } finally {
+      vacancyRequest.current = false;
+      setIsSavingVacancy(false);
+    }
   }
 
   async function handleVacancySubmit(
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> {
     event.preventDefault();
-    if (vacancyListing === null) {
-      return;
-    }
+    if (vacancyListing === null || vacancyRequest.current || vacancyFormCheck.kind !== "ready") return;
     if (vacancyAvailabilityDate.trim() === "") {
       setErrorMessage("Enter the expected vacancy availability date.");
       return;
@@ -704,10 +1010,22 @@ export default function LandlordDashboardPage({
       return;
     }
 
+    vacancyRequest.current = true;
     setIsSavingVacancy(true);
+    setVacancySignInRequired(false);
     setErrorMessage(null);
     setNotice(null);
+    let created = false;
     try {
+      if (quickTarget !== null) {
+        const latest = await getQuickRoom(quickTarget.roomId, quickTarget.propertyId);
+        if (!latest.eligible || latest.room.listing_id !== quickTarget.listingId) {
+          setVacancyFormCheck({ kind: "changed", vacancyId: latest.room.rental_state?.active_vacancy?.vacancy_id });
+          setErrorMessage("This room changed. Review the latest rental state before continuing.");
+          refreshRentalViews();
+          return;
+        }
+      }
       let successMessage: string;
       if (editingVacancyRecord !== null) {
         await updateMyVacancy(accessToken, editingVacancyRecord.vacancy_id, {
@@ -724,8 +1042,9 @@ export default function LandlordDashboardPage({
             monthly_rent: rent,
           },
         );
+        created = true;
         let finalVacancy: Vacancy = vacancy;
-        if (vacancyOpenImmediately) {
+        if (quickTarget === null && vacancyOpenImmediately) {
           finalVacancy = await openVacancy(accessToken, vacancy.vacancy_id);
         }
         successMessage =
@@ -735,13 +1054,19 @@ export default function LandlordDashboardPage({
       }
       setVacancyListing(null);
       setEditingVacancyRecord(null);
-      setNotice(successMessage);
-      setVacancyRefreshVersion((version) => version + 1);
-      setOverviewRefreshVersion((version) => version + 1);
-      await refreshListings();
+      setQuickTarget(null);
+      refreshRentalViews();
+      if (quickTarget !== null) setQuickFeedback({ propertyId: quickTarget.propertyId, message: successMessage });
+      else {
+        setNotice(successMessage);
+        void refreshListings().catch(() => setErrorMessage("Vacancy saved. Refresh Rooms to see the latest listing details."));
+      }
     } catch (error: unknown) {
-      setErrorMessage(getErrorMessage(error));
+      if (error instanceof ApiError && error.statusCode === 401) setVacancySignInRequired(true);
+      const message = created ? "The vacancy was created. Its latest status needs review." : vacancyError(error);
+      await checkVacancyAfterFailure(message);
     } finally {
+      vacancyRequest.current = false;
       setIsSavingVacancy(false);
     }
   }
@@ -808,8 +1133,8 @@ export default function LandlordDashboardPage({
       (token, listingId) =>
         updateListingAvailability(token, listingId, availabilityStatus),
       availabilityStatus === "available"
-        ? "The listing is marked as available."
-        : `The listing is marked as ${availabilityStatus}.`,
+        ? "The room is marked as available."
+        : `The room is marked as ${availabilityStatus}.`,
     );
   }
 
@@ -846,20 +1171,6 @@ export default function LandlordDashboardPage({
   const pendingRequestCount = contactRequests.filter(
     (request) => request.status === "pending",
   ).length;
-  const activeVacancyListingIds = new Set(
-    overviewVacancies
-      .filter((vacancy) =>
-        ["upcoming", "open", "paused"].includes(vacancy.status),
-      )
-      .map((vacancy) => vacancy.listing_id),
-  );
-  const availableForVacancy = listings
-    .filter(
-      (listing) =>
-        listing.status === "active" &&
-        !activeVacancyListingIds.has(listing.listing_id),
-    )
-    .slice(0, 3);
   const upcomingVacancies = overviewVacancies
     .filter((vacancy) => vacancy.status === "upcoming")
     .sort((first, second) =>
@@ -914,14 +1225,48 @@ export default function LandlordDashboardPage({
       ]),
     ).values(),
   );
+  const workspaceTitles: Record<
+    Exclude<DashboardView, "overview">,
+    string
+  > = {
+    listings: "Rooms",
+    vacancies: "Vacancies",
+    enquiries: "Enquiries",
+    leads: "Leads & Rentals",
+    future: "Future Tenant Interest",
+    performance: "Performance",
+    account: "Account & Settings",
+    editor: duplicating ? "Duplicate Advertisement Details" : advertiseRoomId !== undefined ? "Create advertisement" : editingListingId === null ? "Add a room" : "Edit a room",
+  };
+  const workspaceDescriptions: Record<DashboardView, string> = {
+    overview: "A summary of vacancy status, upcoming availability and recent activity.",
+    listings: "Manage your existing rooms and their information.",
+    vacancies:
+      "Manage room availability, expected availability dates and vacancy lifecycle.",
+    enquiries: "Review initial tenant requests linked to specific vacancies.",
+    leads:
+      "Track tenants from enquiry through contact, viewing, offer and final rental outcome.",
+    future:
+      "Review tenants registered for accommodation that may become available later.",
+    performance:
+      "Review recorded vacancy, enquiry, viewing and rental outcomes.",
+    account: "Update your profile and manage the platform notifications you receive.",
+    editor:
+      duplicating ? "Review suggested details and prepare a draft for a different room." : advertiseRoomId !== undefined
+        ? "Create a draft advertisement for the selected room."
+        : editingListingId === null
+        ? "Add information for a new room."
+        : "Update the information for this room.",
+  };
   return (
-    <main className="page-shell landlord-page" data-view={activeView}>
+    <main className="page-shell landlord-page" data-view={showInventory || duplicating ? "properties" : activeView}>
       {vacancyListing !== null && (
         <div
           aria-labelledby="vacancy-dialog-heading"
           aria-modal="true"
           className="vacancy-modal-backdrop"
           role="dialog"
+          ref={vacancyDialog}
         >
           <section className="vacancy-modal">
             <div className="vacancy-modal-heading">
@@ -933,7 +1278,7 @@ export default function LandlordDashboardPage({
                 </p>
                 <h2 id="vacancy-dialog-heading">
                   {editingVacancyRecord === null
-                    ? "Mark room vacant"
+                    ? quickTarget === null ? "Mark room vacant" : "Create upcoming vacancy"
                     : "Edit vacancy"}
                 </h2>
               </div>
@@ -982,11 +1327,28 @@ export default function LandlordDashboardPage({
                 {errorMessage}
               </p>
             )}
-            <form className="vacancy-form" onSubmit={handleVacancySubmit}>
+            {quickTarget !== null && vacancyFormCheck.kind !== "changed"
+              && <p>Record when this room will be available. Existing occupancies are preserved.</p>}
+            {vacancySignInRequired && (
+              <button type="button" className="secondary-button" onClick={onInventoryReauthenticate ?? onSignOut}>Sign in again</button>
+            )}
+            {vacancyFormCheck.kind === "refresh" && (
+              <button type="button" className="secondary-button" disabled={isSavingVacancy} onClick={() => void refreshVacancyForm()}>
+                Refresh vacancy state
+              </button>
+            )}
+            {vacancyFormCheck.kind === "changed" && (
+              <AppLink className="inventory-link" onNavigate={onNavigate}
+                href={quickTarget !== null && vacancyFormCheck.vacancyId !== undefined
+                  ? focusedVacancyPath(vacancyFormCheck.vacancyId, quickTarget.propertyId) : "/landlord/vacancies"}>
+                Review vacancies
+              </AppLink>
+            )}
+            <form className="vacancy-form" hidden={vacancyFormCheck.kind === "changed"} onSubmit={handleVacancySubmit}>
               <label>
                 Expected availability date
                 <input
-                  min={new Date().toISOString().slice(0, 10)}
+                  min={quickTarget?.today ?? new Date().toISOString().slice(0, 10)}
                   onChange={(event) =>
                     setVacancyAvailabilityDate(event.target.value)
                   }
@@ -1009,7 +1371,7 @@ export default function LandlordDashboardPage({
                   />
                 </span>
               </label>
-              {editingVacancyRecord === null && (
+              {editingVacancyRecord === null && quickTarget === null && (
                 <fieldset className="vacancy-opening-choice">
                   <legend>When should this vacancy open?</legend>
                   <label>
@@ -1049,13 +1411,12 @@ export default function LandlordDashboardPage({
                 </button>
                 <button
                   className="primary-button"
-                  disabled={isSavingVacancy}
+                  disabled={isSavingVacancy || vacancyFormCheck.kind !== "ready"}
                   type="submit"
                 >
                   {isSavingVacancy
-                    ? editingVacancyRecord === null
-                      ? "Creating vacancy..."
-                      : "Saving changes..."
+                    ? vacancyFormCheck.kind === "refresh" ? "Checking vacancy state..."
+                      : editingVacancyRecord === null ? "Creating vacancy..." : "Saving changes..."
                     : editingVacancyRecord === null
                       ? "Confirm vacancy"
                       : "Save vacancy changes"}
@@ -1067,6 +1428,7 @@ export default function LandlordDashboardPage({
       )}
       <aside aria-label="Landlord workspace" className="landlord-sidebar">
         <AppLink
+          aria-label="Room Rentals landlord dashboard"
           className="landlord-brand"
           href="/landlord"
           onNavigate={onNavigate}
@@ -1080,27 +1442,36 @@ export default function LandlordDashboardPage({
           </span>
         </AppLink>
         <nav aria-label="Dashboard sections" className="landlord-sidebar-nav">
-          <p className="landlord-nav-label">WORKSPACE</p>
           <button
             type="button"
             aria-label="Dashboard"
             title="Dashboard"
-            className={activeView === "overview" ? "active" : ""}
-            aria-current={activeView === "overview" ? "page" : undefined}
+            className={!showInventory && activeView === "overview" ? "active" : ""}
+            aria-current={!showInventory && activeView === "overview" ? "page" : undefined}
             onClick={() => openWorkspace("overview")}
           >
             <span aria-hidden="true">▦</span> Dashboard
           </button>
-          <p className="landlord-nav-label">ROOMS &amp; AVAILABILITY</p>
+          <p className="landlord-nav-label">WORKSPACE</p>
+          <AppLink
+            aria-label="My Properties"
+            title="My Properties"
+            href={PROPERTIES_PATH}
+            onNavigate={onNavigate}
+            className={showInventory || duplicating ? "active" : undefined}
+            aria-current={showInventory || duplicating ? "page" : undefined}
+          >
+            <span aria-hidden="true">&#9635;</span> My Properties
+          </AppLink>
           <button
             type="button"
-            aria-label="Listings"
-            title="Listings"
+            aria-label="Rooms"
+            title="Rooms"
             className={activeView === "listings" ? "active" : ""}
             aria-current={activeView === "listings" ? "page" : undefined}
             onClick={() => openWorkspace("listings")}
           >
-            <span aria-hidden="true">⌂</span> Listings
+            <span aria-hidden="true">⌂</span> Rooms
           </button>
           <button
             type="button"
@@ -1113,6 +1484,37 @@ export default function LandlordDashboardPage({
             <span aria-hidden="true">◷</span> Vacancies
           </button>
           <p className="landlord-nav-label">TENANT PIPELINE</p>
+          <button
+            type="button"
+            aria-label={
+              pendingRequestCount > 0
+                ? `Enquiries, ${pendingRequestCount} pending`
+                : "Enquiries"
+            }
+            title={
+              pendingRequestCount > 0
+                ? `Enquiries, ${pendingRequestCount} pending`
+                : "Enquiries"
+            }
+            className={activeView === "enquiries" ? "active" : ""}
+            aria-current={activeView === "enquiries" ? "page" : undefined}
+            onClick={() => openWorkspace("enquiries")}
+          >
+            <span aria-hidden="true">✉</span> Enquiries
+            {pendingRequestCount > 0 && (
+              <span className="landlord-nav-count">{pendingRequestCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="Leads & Rentals"
+            title="Leads & Rentals"
+            className={activeView === "leads" ? "active" : ""}
+            aria-current={activeView === "leads" ? "page" : undefined}
+            onClick={() => openWorkspace("leads")}
+          >
+            <span aria-hidden="true">↗</span> Leads &amp; Rentals
+          </button>
           <AppLink
             aria-label="Messages"
             title="Messages"
@@ -1123,44 +1525,13 @@ export default function LandlordDashboardPage({
           </AppLink>
           <button
             type="button"
-            aria-label={
-              pendingRequestCount > 0
-                ? `Inquiries, ${pendingRequestCount} pending`
-                : "Inquiries"
-            }
-            title={
-              pendingRequestCount > 0
-                ? `Inquiries, ${pendingRequestCount} pending`
-                : "Inquiries"
-            }
-            className={activeView === "enquiries" ? "active" : ""}
-            aria-current={activeView === "enquiries" ? "page" : undefined}
-            onClick={() => openWorkspace("enquiries")}
-          >
-            <span aria-hidden="true">◷</span> Inquiries
-            {pendingRequestCount > 0 && (
-              <span className="landlord-nav-count">{pendingRequestCount}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Leads and rentals"
-            title="Leads and rentals"
-            className={activeView === "leads" ? "active" : ""}
-            aria-current={activeView === "leads" ? "page" : undefined}
-            onClick={() => openWorkspace("leads")}
-          >
-            <span aria-hidden="true">↗</span> Leads &amp; rentals
-          </button>
-          <button
-            type="button"
-            aria-label="Future interest"
-            title="Future interest"
+            aria-label="Future Tenant Interest"
+            title="Future Tenant Interest"
             className={activeView === "future" ? "active" : ""}
             aria-current={activeView === "future" ? "page" : undefined}
             onClick={() => openWorkspace("future")}
           >
-            <span aria-hidden="true">⌁</span> Future interest
+            <span aria-hidden="true">⌛</span> Future Tenant Interest
           </button>
           <p className="landlord-nav-label">BUSINESS</p>
           <button
@@ -1174,22 +1545,22 @@ export default function LandlordDashboardPage({
             <span aria-hidden="true">▥</span> Performance
           </button>
           <AppLink
-            aria-label="Trust verification"
-            title="Trust verification"
+            aria-label="Trust & Verification"
+            title="Trust & Verification"
             href="/landlord/trust"
             onNavigate={onNavigate}
           >
-            <span aria-hidden="true">✓</span> Trust verification
+            <span aria-hidden="true">✓</span> Trust &amp; Verification
           </AppLink>
           <button
             type="button"
-            aria-label="Account"
-            title="Account"
+            aria-label="Account & Settings"
+            title="Account & Settings"
             className={activeView === "account" ? "active" : ""}
             aria-current={activeView === "account" ? "page" : undefined}
             onClick={() => openWorkspace("account")}
           >
-            <span aria-hidden="true">◉</span> Account
+            <span aria-hidden="true">⚙</span> Account &amp; Settings
           </button>
         </nav>
         <div className="landlord-sidebar-bottom">
@@ -1205,6 +1576,18 @@ export default function LandlordDashboardPage({
         </div>
       </aside>
       <section className="landlord-dashboard">
+        {inventoryView !== undefined ? (
+          <LandlordInventoryPage
+            accessToken={accessToken}
+            onNavigate={onNavigate}
+            onSignOut={onInventoryReauthenticate ?? onSignOut}
+            onCreateVacancy={(room) => void startQuickVacancy(room)}
+            vacancyLoadingId={quickLoadingId}
+            rentalRefresh={inventoryRentalRefresh}
+            vacancyFeedback={quickFeedback?.propertyId === inventoryPropertyId ? quickFeedback : null}
+            view={inventoryView}
+          />
+        ) : <>
         <header className="landlord-header">
           <div className="landlord-welcome">
             <span aria-hidden="true" className="landlord-welcome-avatar">
@@ -1214,54 +1597,40 @@ export default function LandlordDashboardPage({
             <h1>
               {activeView === "overview"
                 ? `Good day, ${accountProfile.full_name.trim().split(/\s+/)[0]}`
-                : ({
-                    listings: "Your listings",
-                    vacancies: "Vacancy management",
-                    enquiries: "Tenant enquiries",
-                    leads: "Leads & rentals",
-                    future: "Future rental interests",
-                    performance: "Listing performance",
-                    account: "Account settings",
-                    editor:
-                      editingListingId === null
-                        ? "Create a listing"
-                        : "Edit listing",
-                  } satisfies Record<Exclude<DashboardView, "overview">, string>)[
-                    activeView
-                  ]}
+                : workspaceTitles[activeView]}
             </h1>
-            <p>Manage your properties and keep up with tenant enquiries.</p>
+            <p>{workspaceDescriptions[activeView]}</p>
           </div>
           <div className="landlord-header-tools">
             <label className="landlord-global-search">
               <span aria-hidden="true">⌕</span>
               <input
-                aria-label="Search your listings"
+                aria-label="Search your rooms"
                 onChange={(event) => setListingSearch(event.target.value)}
-                placeholder="Search your listings..."
+                placeholder="Search your rooms..."
                 type="search"
                 value={listingSearch}
               />
             </label>
             <span
-              aria-label={`${pendingRequestCount} pending inquiries`}
+              aria-label={`${pendingRequestCount} pending enquiries`}
               className="landlord-notification"
-              title={`${pendingRequestCount} pending inquiries`}
+              title={`${pendingRequestCount} pending enquiries`}
             >
               ♧
               {pendingRequestCount > 0 && (
                 <span aria-hidden="true" className="landlord-notification-dot" />
               )}
             </span>
-            <button
+            {!duplicating && <button
               className="primary-button landlord-add-listing"
               onClick={() =>
                 { setEditingListingId(null); setForm(emptyForm); setMapSearchAddress(""); setActiveView("editor"); }
               }
               type="button"
             >
-              <span aria-hidden="true">+</span> Add a new listing
-            </button>
+              <span aria-hidden="true">+</span> Add a new room
+            </button>}
           </div>
         </header>
 
@@ -1333,8 +1702,7 @@ export default function LandlordDashboardPage({
             overviewVacancyError === null &&
             overviewVacancySummary?.total_vacancies === 0 && (
               <p className="landlord-empty-state">
-                No vacancy records yet. Start by creating a vacancy for an
-                existing active room below.
+                No vacancy records yet. Create one from the Vacancies workspace.
               </p>
             )}
 
@@ -1521,74 +1889,26 @@ export default function LandlordDashboardPage({
 
           <div className="landlord-overview-columns">
             <section
-              aria-labelledby="landlord-create-vacancy-heading"
+              aria-labelledby="landlord-vacancy-actions-heading"
               className="landlord-panel landlord-overview-panel"
             >
               <div className="landlord-overview-panel-heading">
                 <div>
-                  <h3 id="landlord-create-vacancy-heading">
-                    Create a vacancy for an existing room
+                  <h3 id="landlord-vacancy-actions-heading">
+                    Create and manage vacancies
                   </h3>
                   <p>
-                    Choose an active room without an upcoming, open, or paused
-                    vacancy.
+                    Create vacancies for eligible rooms and manage their
+                    lifecycle in the Vacancies workspace.
                   </p>
                 </div>
               </div>
-              {overviewVacancyError !== null ? (
-                <p className="landlord-empty-state">
-                  Eligible rooms are unavailable until vacancy data loads.{" "}
-                  <button
-                    className="landlord-inline-retry"
-                    onClick={() =>
-                      setOverviewRefreshVersion((version) => version + 1)
-                    }
-                    type="button"
-                  >
-                    Try again
-                  </button>
-                </p>
-              ) : isLoading || isLoadingOverviewVacancies ? (
-                <p role="status">Loading eligible rooms...</p>
-              ) : availableForVacancy.length === 0 ? (
-                <p className="landlord-empty-state">
-                  No active rooms are currently available to start a new
-                  vacancy. Manage your listings or review existing vacancies.
-                </p>
-              ) : (
-                <ul className="landlord-overview-room-list">
-                  {availableForVacancy.map((listing) => (
-                    <li key={listing.listing_id}>
-                      <div>
-                        <strong>{listing.title}</strong>
-                        <span>
-                          {listing.area_name ?? "Area unavailable"}
-                          {" · "}
-                          {formatRent(listing.monthly_rent)} / month
-                        </span>
-                        <small>
-                          Room availability:{" "}
-                          {listing.availability_status ?? "available"} ·
-                          Available {formatListingDate(listing.date_available)}
-                        </small>
-                      </div>
-                      <button
-                        className="secondary-button"
-                        onClick={() => startMarkVacant(listing)}
-                        type="button"
-                      >
-                        Create vacancy
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
               <button
-                className="landlord-overview-text-link"
+                className="secondary-button"
                 onClick={() => openWorkspace("vacancies")}
                 type="button"
               >
-                View all vacancy statuses and actions →
+                Go to vacancies
               </button>
             </section>
 
@@ -1705,6 +2025,11 @@ export default function LandlordDashboardPage({
             {errorMessage}
           </p>
         )}
+        {advertSignInRequired && (
+          <button className="secondary-button" type="button" onClick={onInventoryReauthenticate ?? onSignOut}>
+            Sign in again
+          </button>
+        )}
         {notice !== null && (
           <p className="message message-success" role="status">
             {notice}
@@ -1714,6 +2039,7 @@ export default function LandlordDashboardPage({
         {activeView === "overview" && !isLoading && (
           <RentalInterestNotificationsPanel
             accessToken={accessToken}
+            audience="landlord"
             onNavigate={onNavigate}
             onOpenEnquiry={openNotificationEnquiry}
             onOpenLead={openNotificationLead}
@@ -1742,7 +2068,7 @@ export default function LandlordDashboardPage({
           hidden={activeView !== "account"}
         >
           <p className="landlord-section-eyebrow">YOUR PROFILE</p>
-          <h2 id="landlord-account-heading">Account settings</h2>
+          <h2 id="landlord-account-heading">Profile details</h2>
           <p className="landlord-panel-subtitle">
             Update your name and business name. Email changes are not available
             here.
@@ -1817,7 +2143,7 @@ export default function LandlordDashboardPage({
             href="/conversations"
             onNavigate={onNavigate}
           >
-            Manage messages and WhatsApp preferences
+            Manage conversations and WhatsApp relay settings
           </AppLink>
         </section>
 
@@ -1831,6 +2157,14 @@ export default function LandlordDashboardPage({
           />
         )}
 
+        {activeView === "vacancies" && focusedVacancy !== undefined && (
+          <div className="inventory-actions">
+            <AppLink className="inventory-link" href={propertyPath(focusedVacancy.propertyId)} onNavigate={onNavigate}>
+              Back to property
+            </AppLink>
+            <AppLink className="inventory-link" href="/landlord/vacancies" onNavigate={onNavigate}>View all vacancies</AppLink>
+          </div>
+        )}
         {activeView === "vacancies" && (
           <LandlordVacancyManagementPanel
             accessToken={accessToken}
@@ -1841,7 +2175,9 @@ export default function LandlordDashboardPage({
             listings={listings}
             onMarkVacant={startMarkVacant}
             onEditVacancy={startEditingVacancy}
-            focusVacancyId={notificationVacancyId}
+            focusVacancyId={notificationVacancyId ?? focusedVacancy?.vacancyId}
+            focusedOnly={focusedVacancy !== undefined}
+            openFocusedMatches={notificationVacancyId !== null}
             onVacancyChanged={refreshAfterVacancyChange}
             refreshVersion={vacancyRefreshVersion}
           />
@@ -1862,13 +2198,10 @@ export default function LandlordDashboardPage({
           >
           <div className="landlord-listings-heading">
             <div>
-              <h2 id="contact-requests-heading">Recent inquiries</h2>
-              <p className="landlord-panel-subtitle">
-                Messages from prospective tenants
-              </p>
+              <h2 id="contact-requests-heading">Tenant requests</h2>
             </div>
             <button
-              aria-label="Refresh inquiries"
+              aria-label="Refresh enquiries"
               className="landlord-icon-button"
               disabled={isLoadingContactRequests}
               onClick={() => void refreshContactRequests()}
@@ -1922,7 +2255,7 @@ export default function LandlordDashboardPage({
                               (listing) =>
                                 listing.listing_id === contactRequest.listing_id,
                             )?.title ??
-                            `Listing #${contactRequest.listing_id}`}
+                            `Room #${contactRequest.listing_id}`}
                         </p>
                         {contactRequest.listing_address && (
                           <p>{contactRequest.listing_address}</p>
@@ -1989,7 +2322,30 @@ export default function LandlordDashboardPage({
           </aside>
 
           <div className="landlord-primary-column" hidden={activeView === "enquiries" || activeView === "future"}>
-        {activeView === "editor" && <section
+        {activeView === "editor" && advertiseRoomId !== undefined && !advertSelection?.ready && (
+          <section className="landlord-panel" aria-label="Selected room">
+            {duplicating && linkedAdvert != null ? (
+              <>
+                <p>This room already has an advertisement.</p>
+                <AppLink className="inventory-link" href={listingManagementPath(linkedAdvert)} onNavigate={onNavigate}>Open existing advertisement</AppLink>
+              </>
+            ) : advertRoomQuery.result.status === "loading" || linkedAdvert != null ? (
+              <p role="status">{linkedAdvert != null ? "Opening the linked listing?" : "Checking the selected room?"}</p>
+            ) : (
+              <>
+                <p role="alert">{advertError === null ? "Only an active room in an active property can be advertised."
+                  : registrationError(advertError, false)}</p>
+                {advertError instanceof ApiError && advertError.statusCode === 401 ? (
+                  <button type="button" className="secondary-button" onClick={onInventoryReauthenticate ?? onSignOut}>Sign in again</button>
+                ) : advertError !== null && (
+                  <button type="button" className="secondary-button" onClick={advertRoomQuery.retry}>Try again</button>
+                )}
+              </>
+            )}
+            <AppLink className="inventory-link" href={advertBackPath} onNavigate={onNavigate}>Back to inventory</AppLink>
+          </section>
+        )}
+        {activeView === "editor" && (advertiseRoomId === undefined || advertSelection?.ready) && <section
           className="landlord-panel landlord-form-panel"
           aria-labelledby="listing-form-heading"
           id="listing-form"
@@ -1997,23 +2353,65 @@ export default function LandlordDashboardPage({
           <div className="landlord-section-heading">
             <div>
               <p className="landlord-section-eyebrow">PROPERTY MANAGEMENT</p>
-              <h2 id="listing-form-heading">
-                {editingListingId === null ? "Create a listing" : "Edit listing"}
-              </h2>
+              <h2 id="listing-form-heading">Room details</h2>
             </div>
-            <button className="secondary-button" type="button" onClick={cancelEditing}>Back to listings</button>
+            <button className="secondary-button" type="button" disabled={isSaving} onClick={cancelEditing}>
+              {advertiseRoomId === undefined ? "Back to rooms" : "Back to property"}
+            </button>
             <span className="landlord-form-hint">
-              {editingListingId === null
-                ? "New listings start as drafts"
-                : `Editing listing #${editingListingId}`}
+              {advertiseRoomId !== undefined && advertSelection !== null
+                ? "Advertisement for " + advertSelection.room.name
+                : editingListingId === null
+                ? "New rooms start as drafts"
+                : `Editing room #${editingListingId}`}
             </span>
           </div>
-          <form className="landlord-form" onSubmit={handleSubmit}>
+          {duplicating && advertSelection?.room.property_id != null && (
+            <AdvertisementSaveFeedback
+              save={duplicateSave}
+              propertyId={advertSelection.room.property_id}
+              onNavigate={onNavigate}
+              onSignIn={onInventoryReauthenticate ?? onSignOut}
+            />
+          )}
+          {duplicating && duplicateSave.state.kind !== "saved" && (
+            <fieldset className="advertisement-source landlord-form" disabled={duplicateSave.locked}>
+              <legend>Source advertisement</legend>
+              <AdvertisementReadFeedback {...sources} onSignOut={onInventoryReauthenticate ?? onSignOut} label="your advertisements" />
+              {sources.result.status === "success" && (sourceOptions.length ? (
+                <>
+                  <label>Owned advertisement
+                    <select value={selectedSource?.id ?? ""} onChange={(event) => {
+                      setChosenSource(Number(event.target.value) || null);
+                      setReviewedSuggestions(false);
+                    }}>
+                      <option value="">Choose an advertisement</option>
+                      {sourceOptions.map((source) => (
+                        <option key={source.id} value={source.id}>{source.label} ({getStatusLabel(source.status)})</option>
+                      ))}
+                    </select>
+                  </label>
+                  {chosenSource !== null && !selectedSource && <p role="alert">This advertisement is unavailable as a source.</p>}
+                  <button className="secondary-button" type="button" disabled={!selectedSource} onClick={() => {
+                    if (!selectedSource || duplicateSave.locked) return;
+                    setForm((current) => ({ ...current, ...selectedSource.suggestions, amenities: [...selectedSource.suggestions.amenities] }));
+                    setAppliedSource(selectedSource.id);
+                    setReviewedSuggestions(false);
+                  }}>Use suggested details</button>
+                  {appliedSource !== null && <p role="status">Suggestions are editable. Review the description, room type, rent, deposit and amenities for the target room.</p>}
+                </>
+              ) : <p>No owned draft or active advertisement is available as a source.</p>)}
+            </fieldset>
+          )}
+          {(!duplicating || (appliedSource !== null && duplicateSave.state.kind !== "saved")) && <form className="landlord-form" onSubmit={handleSubmit}>
+            {duplicating && appliedSource !== null && <p className="landlord-form-hint">Enter a new title, area, advertised address and date for this room.</p>}
+            <fieldset className="advertisement-form-fields" disabled={duplicating && (appliedSource === null || duplicateSave.locked)}>
             <h3 className="editor-section-title">1. Introduce your room</h3>
             <label>
-              Listing title
+              Room title
               <input
                 maxLength={150}
+                ref={targetTitle}
                 onChange={(event) => updateField("title", event.target.value)}
                 required
                 value={form.title}
@@ -2051,8 +2449,8 @@ export default function LandlordDashboardPage({
                   ))}
                 </datalist>
                 <small className="landlord-area-hint">
-                  If your area is not suggested, enter its name and it will be
-                  saved with your listing.
+                  {duplicating ? "Choose an existing area from the suggestions."
+                    : "If your area is not suggested, enter its name and it will be saved with your room."}
                 </small>
               </label>
               <label>
@@ -2104,12 +2502,13 @@ export default function LandlordDashboardPage({
                   autoComplete="street-address"
                   maxLength={255}
                   onChange={(event) => updateAddress(event.currentTarget.value)}
-                  placeholder="Enter the address for your listing"
+                  placeholder="Enter the address for your room"
                   required
                   value={form.address}
                 />
+                {duplicating && <small>The advertised address will be visible to renters once the advertisement is published.</small>}
               </label>
-              <label>
+              {(!duplicating || showTargetMap) && <label>
                 Search and select an address
                 <GoogleAddressSearch
                   onChange={updateAddress}
@@ -2120,9 +2519,10 @@ export default function LandlordDashboardPage({
                   Search suggestions appear as you type. Select a Google Maps
                   result to fill in the room address and place it on the map.
                 </small>
-              </label>
+              </label>}
               <label>
                 Available from
+                {duplicating && <small>This date is advertised on the listing. It does not create a vacancy.</small>}
                 <input
                   onChange={(event) =>
                     updateField("dateAvailable", event.target.value)
@@ -2135,11 +2535,14 @@ export default function LandlordDashboardPage({
             </div>
             {areaSearchError !== null && (
               <p className="landlord-area-search-error" role="status">
-                Area suggestions could not be loaded: {areaSearchError} You can
-                still enter any area name.
+                Area suggestions could not be loaded: {areaSearchError} {duplicating ? "Change the search to try again." : "You can still enter any area name."}
               </p>
             )}
-            <div className="landlord-location-picker">
+            {duplicating && <button className="secondary-button advertisement-map-toggle" type="button"
+              aria-expanded={showTargetMap} onClick={() => setShowTargetMap((current) => !current)}>
+              {showTargetMap ? "Hide map options" : "Add a map location (optional)"}
+            </button>}
+            {(!duplicating || showTargetMap) && <div className="landlord-location-picker">
               <h3>Room location preview</h3>
               <p>
                 Your exact pin is private. Public room details will show only
@@ -2150,7 +2553,7 @@ export default function LandlordDashboardPage({
                 selected Google Place ID and saves the adjusted coordinates.
               </p>
               <RoomMap
-                draggable
+                draggable={!duplicateSave.locked}
                 label="Choose the room's map location"
                 onPointChange={updateMapPoint}
                 placeId={form.googlePlaceId}
@@ -2163,7 +2566,7 @@ export default function LandlordDashboardPage({
                       }
                 }
               />
-            </div>
+            </div>}
             <fieldset className="landlord-amenities">
               <legend>Amenities</legend>
               {amenities.map((amenity) => (
@@ -2171,6 +2574,8 @@ export default function LandlordDashboardPage({
                   <input
                     checked={form.amenities.includes(amenity.name)}
                     onChange={(event) => {
+                      if (duplicateSave.locked) return;
+                      setReviewedSuggestions(false);
                       const selected = new Set(form.amenities);
                       if (event.currentTarget.checked) {
                         selected.add(amenity.name);
@@ -2188,10 +2593,14 @@ export default function LandlordDashboardPage({
                 </label>
               ))}
             </fieldset>
+            {duplicating && <label className="advertisement-suggestion-confirmation">
+              <input type="checkbox" checked={reviewedSuggestions} onChange={(event) => setReviewedSuggestions(event.target.checked)} />
+              <span>I reviewed the suggested details for this room, including its description for room-specific claims, personal information and verification or approval claims.</span>
+            </label>}
             <div className="landlord-form-actions">
               <button
                 className="primary-button landlord-form-submit"
-                disabled={isSaving}
+                disabled={isSaving || (duplicating && !sourceReviewed)}
                 type="submit"
               >
                 {isSaving
@@ -2211,7 +2620,8 @@ export default function LandlordDashboardPage({
                 </button>
               )}
             </div>
-          </form>
+            </fieldset>
+          </form>}
         </section>}
 
         <section
@@ -2223,7 +2633,7 @@ export default function LandlordDashboardPage({
           <div className="landlord-listings-heading">
             <div>
               <p className="landlord-section-eyebrow">YOUR PROPERTIES</p>
-              <h2 id="my-listings-heading">Manage listings</h2>
+              <h2 id="my-listings-heading">Room inventory</h2>
             </div>
             <button
               className="secondary-button"
@@ -2248,10 +2658,10 @@ export default function LandlordDashboardPage({
             </button>
           </div>
 
-          {isLoading && <p role="status">Loading your listings...</p>}
+          {isLoading && <p role="status">Loading your rooms...</p>}
           {!isLoading && listings.length === 0 && (
             <p className="landlord-empty-state">
-              You do not have any listings yet. Choose Add a new listing to create
+              You do not have any rooms yet. Choose Add a new room to create
               your first draft.
             </p>
           )}
@@ -2259,13 +2669,18 @@ export default function LandlordDashboardPage({
             listings.length > 0 &&
             filteredListings.length === 0 && (
               <p className="landlord-empty-state">
-                No listings match “{listingSearch}”. Try another search.
+                No rooms match “{listingSearch}”. Try another search.
               </p>
             )}
           {!isLoading && filteredListings.length > 0 && (
             <ul className="landlord-list">
               {(activeView === "overview" ? filteredListings.slice(0, 3) : filteredListings).map((listing) => (
-                <li className="landlord-listing" key={listing.listing_id}>
+                <li
+                  className="landlord-listing"
+                  id={"landlord-listing-" + listing.listing_id}
+                  key={listing.listing_id}
+                  tabIndex={-1}
+                >
                   {listing.photos.length > 0 ? (
                     <img
                       alt={`Room interior for ${listing.title}`}
@@ -2278,7 +2693,7 @@ export default function LandlordDashboardPage({
                       className="landlord-listing-cover landlord-listing-placeholder"
                     >
                       <span>⌂</span>
-                      <small>Room listing</small>
+                      <small>Room</small>
                     </div>
                   )}
                   <div className="landlord-listing-card-content">
@@ -2318,7 +2733,7 @@ export default function LandlordDashboardPage({
                       "available" &&
                     isListingOutdated(listing) && (
                       <div className="landlord-stale-listing">
-                        <p>This listing has not been confirmed in over 30 days.</p>
+                        <p>This room has not been confirmed in over 30 days.</p>
                         <button
                           className="secondary-button"
                           onClick={() =>
@@ -2350,6 +2765,11 @@ export default function LandlordDashboardPage({
                     </div>
                   )}
                   <div className="landlord-listing-actions">
+                    {isAdvertisementSource(listing) && (
+                      <AppLink className="inventory-link" href={duplicateTargetPath(listing.listing_id)} onNavigate={onNavigate}>
+                        Duplicate Advertisement Details
+                      </AppLink>
+                    )}
                     {listing.status !== "closed" && (
                       <>
                         <button
@@ -2375,7 +2795,7 @@ export default function LandlordDashboardPage({
                               void handleListingAction(
                                 listing.listing_id,
                                 submitListing,
-                                "Your listing was submitted for moderation.",
+                                "Your room was submitted for moderation.",
                               )
                             }
                             type="button"
@@ -2422,19 +2842,19 @@ export default function LandlordDashboardPage({
                           onClick={() => {
                             if (
                               window.confirm(
-                                `Close “${listing.title}”? It will no longer appear in public search and cannot be edited.`,
+                                `Close “${listing.title}”? The room will no longer appear in public search and cannot be edited.`,
                               )
                             ) {
                               void handleListingAction(
                                 listing.listing_id,
                                 withdrawListing,
-                                "Your listing was closed.",
+                                "Your room was closed.",
                               );
                             }
                           }}
                           type="button"
                         >
-                          Close listing
+                          Close room
                         </button>
                       </>
                     )}
@@ -2445,11 +2865,13 @@ export default function LandlordDashboardPage({
             </ul>
           )}
         {activeView === "overview" && filteredListings.length > 3 && (
-          <button className="secondary-button" type="button" onClick={() => openWorkspace("listings")}>View all {filteredListings.length} listings &rarr;</button>
+          <button className="secondary-button" type="button" onClick={() => openWorkspace("listings")}>View all {filteredListings.length} rooms &rarr;</button>
         )}
         </section>
           </div>
         </div>
+
+        </>}
 
         <footer className="landlord-footer">
           <span>Room Rentals landlord workspace</span>

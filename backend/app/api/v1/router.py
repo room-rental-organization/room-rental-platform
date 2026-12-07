@@ -12,6 +12,7 @@ from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.contact_requests import router as contact_requests_router
 from app.api.v1.endpoints.conversations import router as conversations_router
 from app.api.v1.endpoints.listings import router as listings_router
+from app.api.v1.endpoints.inventory import router as inventory_router
 from app.api.v1.endpoints.landlord_listings import router as landlord_listings_router
 from app.api.v1.endpoints.leads import router as leads_router
 from app.api.v1.endpoints.reporting import router as reporting_router
@@ -45,6 +46,7 @@ api_router.include_router(areas_router)
 api_router.include_router(contact_requests_router)
 api_router.include_router(conversations_router)
 api_router.include_router(listings_router)
+api_router.include_router(inventory_router)
 api_router.include_router(landlord_listings_router)
 api_router.include_router(leads_router)
 api_router.include_router(reporting_router)

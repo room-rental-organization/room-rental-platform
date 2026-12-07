@@ -1,0 +1,212 @@
+﻿.bulk-advertisements {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bulk-advertisements > .inventory-link {
+  justify-self: start;
+}
+
+.draft-step-heading,
+.draft-selected,
+.draft-room-check,
+.draft-save-feedback,
+.draft-import,
+.draft-review-list,
+.draft-editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.draft-step-heading p,
+.draft-context,
+.draft-review-values dt,
+.draft-override-heading span {
+  color: var(--inventory-secondary);
+  font-size: 0.88rem;
+}
+
+.bulk-advertisements button,
+.bulk-advertisements select,
+.bulk-advertisements .landlord-form input:not([type="checkbox"]),
+.bulk-advertisements summary {
+  min-height: 44px;
+}
+
+.bulk-advertisements .draft-checkbox {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  gap: 10px;
+  min-height: 44px;
+}
+
+.draft-checkbox input[type="checkbox"] {
+  accent-color: var(--landlord-green-dark);
+  flex: 0 0 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  width: 20px;
+}
+
+.draft-room-list {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.draft-room-list li {
+  align-items: center;
+  border-bottom: 1px solid var(--inventory-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  justify-content: space-between;
+  min-height: 48px;
+  padding-block: 4px;
+}
+
+.draft-room-list label {
+  flex: 1;
+}
+
+.draft-import,
+.draft-confirmation,
+.draft-common,
+.draft-override,
+.draft-batch-counts {
+  background: #f3f6f3;
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.draft-common summary {
+  align-content: center;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.draft-common[open] > summary {
+  margin-bottom: 10px;
+}
+
+.draft-common button,
+.draft-import button,
+.draft-editor > button,
+.draft-override button,
+.draft-room-check button {
+  justify-self: start;
+}
+
+.draft-field-grid,
+.draft-override-grid,
+.draft-review-values,
+.draft-batch-counts {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.draft-field-grid label,
+.draft-field-grid input,
+.draft-field-grid select {
+  min-width: 0;
+}
+
+.draft-field-grid textarea {
+  resize: vertical;
+}
+
+.draft-amenities {
+  border: 1px solid var(--inventory-border);
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  margin: 0;
+  min-width: 0;
+  padding: 0 12px 6px;
+}
+
+.draft-amenities legend {
+  padding-inline: 4px;
+}
+
+.draft-target-card {
+  border: 1px solid var(--inventory-border);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.draft-room-heading,
+.draft-override-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  justify-content: space-between;
+}
+
+.draft-override-heading h4 {
+  margin: 0;
+}
+
+.draft-override {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.draft-editor > .draft-field-grid,
+.draft-override-grid {
+  margin-block: 8px;
+}
+
+.draft-review-values dd,
+.draft-batch-counts dd {
+  font-weight: 650;
+}
+
+.draft-multiline {
+  white-space: pre-wrap;
+}
+
+.draft-field-error {
+  color: #952924;
+  font-size: 0.9rem;
+}
+
+.bulk-advertisements [aria-invalid="true"] {
+  border-color: #a72720;
+}
+
+.draft-batch-counts {
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+}
+
+@media (min-width: 700px) {
+  .bulk-advertisements {
+    max-width: 900px;
+  }
+
+  .draft-field-grid,
+  .draft-review-values,
+  .draft-override-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .draft-field-grid > label:has(textarea),
+  .draft-field-grid .draft-amenities,
+  .draft-review-values .draft-wide {
+    grid-column: 1 / -1;
+  }
+}
+

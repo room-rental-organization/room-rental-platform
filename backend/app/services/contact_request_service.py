@@ -19,6 +19,7 @@ from app.services.listing_service import ListingService
 from app.services.notification_outbox_service import (
     NotificationOutboxService,
 )
+from app.services.inventory_workflow_guard import lock_listing_workflow
 from app.services.security_audit_service import record_security_audit
 from app.services.trust_verification_service import (
     TrustVerificationService,
@@ -78,6 +79,12 @@ class ContactRequestService:
         listing_id: int,
         match_exposure_id: int | None = None,
     ) -> ContactRequest:
+        unavailable = "Listing is not available for contact requests."
+        lock_listing_workflow(
+            self._db, listing_id, ContactRequestListingUnavailableError,
+            archived=ContactRequestListingUnavailableError(unavailable),
+            missing=ContactRequestListingUnavailableError(unavailable),
+        )
         public_listing = ListingService(self._listings).get_public_listing(
             listing_id
         )
@@ -272,6 +279,14 @@ class ContactRequestService:
                 "The requested contact-request status is not permitted."
             )
 
+        lock_listing_workflow(
+            self._db, contact_request.listing_id, ContactRequestStateError,
+            allow_archived=new_status != "approved",
+            missing=ContactRequestNotFoundError("Contact request does not exist."),
+        )
+        self._db.refresh(contact_request)
+        if contact_request.status != self.PENDING_STATUS:
+            raise ContactRequestStateError("Only pending contact requests can be updated.")
         contact_request.status = new_status
         try:
             history = self._requests.add_history(

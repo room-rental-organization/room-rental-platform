@@ -1439,6 +1439,7 @@ export class ApiError extends Error {
     message: string,
     readonly statusCode: number,
     readonly code: string | null = null,
+    readonly detail: unknown = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -1452,6 +1453,7 @@ export function buildApiUrl(path: string): string {
 async function requestJson<T>(
   path: string,
   init: RequestInit = {},
+  onHeaders?: (headers: Headers, status: number) => void,
 ): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body instanceof FormData) {
@@ -1474,9 +1476,11 @@ async function requestJson<T>(
       getErrorMessage(body, response.status),
       response.status,
       getErrorCode(body),
+      typeof body === "object" && body !== null && "detail" in body ? body.detail : null,
     );
   }
 
+  onHeaders?.(response.headers, response.status);
   return body as T;
 }
 
@@ -2595,13 +2599,13 @@ export function getMyReviews(accessToken: string): Promise<Review[]> {
   });
 }
 
-export function getAreas(search?: string): Promise<Area[]> {
+export function getAreas(search?: string, signal?: AbortSignal): Promise<Area[]> {
   const query = search?.trim();
   const path =
     query === undefined || query === ""
       ? "/api/v1/areas"
       : `/api/v1/areas?search=${encodeURIComponent(query)}`;
-  return requestJson<Area[]>(path);
+  return requestJson<Area[]>(path, { signal });
 }
 
 export function resolveArea(
@@ -2621,8 +2625,274 @@ export function getAmenities(signal?: AbortSignal): Promise<Amenity[]> {
   return requestJson<Amenity[]>("/api/v1/amenities", { signal });
 }
 
-export function getMyListings(accessToken: string): Promise<Listing[]> {
+export type InventoryProperty = {
+  property_id: number;
+  name: string;
+  area_id: number | null;
+  private_address: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  row_version: number;
+};
+
+export type InventoryRoom = {
+  rentable_space_id: number;
+  property_id: number | null;
+  name: string;
+  kind: "unit";
+  space_key: string | null;
+  listing_id: number | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  row_version: number;
+  membership_state: "provisional" | "confirmed";
+};
+
+export type RoomRentalState = {
+  as_of_date: string;
+  listing_status: "pending" | "active" | "taken" | "expired" | "removed" | "draft" | "closed" | null;
+  active_vacancy: {
+    vacancy_id: number;
+    status: "upcoming" | "open" | "paused";
+    availability_date: string;
+    expires_at: string | null;
+  } | null;
+  current_occupancy: boolean | null;
+  future_occupancy: boolean | null;
+  reconciliation_required: boolean;
+  reconciliation_reasons: Array<
+    "provisional_membership" | "property_unavailable" | "active_room_under_archived_property"
+    | "legacy_listing_missing" | "listing_ownership_mismatch" | "filled_vacancy_missing_occupancy"
+    | "legacy_occupancy_unconfirmed" | "archived_room_with_activity"
+  >;
+};
+
+export type InventoryRoomRead = InventoryRoom & { rental_state: RoomRentalState };
+
+export type InventorySummary = {
+  property_id: number | null;
+  active_properties: number;
+  archived_properties: number;
+  total_spaces: number;
+  active_managed_spaces: number;
+  archived_spaces: number;
+  provisional_spaces: number;
+  linked_spaces: number;
+  unlinked_spaces: number;
+  spaces_with_open_vacancies: number;
+  spaces_with_upcoming_vacancies: number;
+  spaces_with_paused_vacancies: number;
+  spaces_with_current_occupancies: number;
+  spaces_without_active_vacancy: number;
+  spaces_requiring_reconciliation: number;
+};
+
+type InventoryPage<T> = { items: T[]; next_cursor: number | null };
+type InventoryPageOptions = { limit: number; cursor: number | null; archived?: boolean };
+type InventoryRoomOptions = InventoryPageOptions & { propertyId?: number; provisional?: boolean };
+
+function inventoryRead(accessToken: string, signal?: AbortSignal): RequestInit {
+  return {
+    cache: "no-store",
+    signal,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  };
+}
+
+function inventoryPageQuery({ limit, cursor, archived }: InventoryPageOptions): URLSearchParams {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor !== null) query.set("cursor", String(cursor));
+  if (archived !== undefined) query.set("archived", String(archived));
+  return query;
+}
+
+export function getMyInventorySummary(
+  accessToken: string,
+  propertyId?: number,
+  signal?: AbortSignal,
+): Promise<InventorySummary> {
+  const path = propertyId === undefined
+    ? "/api/v1/users/me/inventory/summary"
+    : `/api/v1/users/me/properties/${propertyId}/summary`;
+  return requestJson<InventorySummary>(path, inventoryRead(accessToken, signal));
+}
+
+export function getMyProperties(
+  accessToken: string,
+  options: InventoryPageOptions,
+  signal?: AbortSignal,
+): Promise<InventoryPage<InventoryProperty>> {
+  return requestJson<InventoryPage<InventoryProperty>>(
+    `/api/v1/users/me/properties?${inventoryPageQuery(options)}`,
+    inventoryRead(accessToken, signal),
+  );
+}
+
+export type InventorySnapshot<T> = { data: T; etag: string | null };
+export type PropertyFields = Pick<InventoryProperty, "name" | "area_id" | "private_address">;
+type InventoryCreateProperty = PropertyFields & { client_request_id: string };
+export type InventoryRoomDeclaration = { name: string; space_key: string; client_request_id: string };
+type InventoryCreateRoom = InventoryRoomDeclaration & { confirmed: true };
+
+export type InventoryBulkRegistrationRequest = { confirmed: true; rooms: InventoryRoomDeclaration[] };
+export type InventoryBulkRegistrationResponse = {
+  property_id: number;
+  requested_count: number;
+  created_count: number;
+  replayed_count: number;
+  rooms: InventoryRoom[];
+};
+
+export type InventoryBulkIssueCode =
+  | "duplicate_space_key" | "duplicate_client_request_id"
+  | "space_key_conflict" | "client_request_id_conflict" | "mixed_replay" | "registration_conflict";
+
+export type InventoryBulkRegistrationError =
+  | { code: "invalid_bulk_registration" | "bulk_registration_conflict"; issues: {
+      code: InventoryBulkIssueCode; item_indices: number[]; message: string;
+    }[] }
+  | { loc: (string | number)[]; msg: string; type: string }[];
+export type BulkAdvertisementDefaults = Partial<Required<Pick<ListingCreateRequest,
+  "description" | "room_type" | "monthly_rent" | "deposit_amount" | "amenities">>>;
+export type BulkAdvertisementDetails = BulkAdvertisementDefaults & Pick<ListingCreateRequest,
+  "title" | "area_id" | "address" | "date_available" | "latitude" | "longitude" | "google_place_id">;
+export type BulkAdvertisementRequest = {
+  client_request_id: string;
+  confirmed: true;
+  defaults: BulkAdvertisementDefaults;
+  targets: { rentable_space_id: number; expected_room_version: number; details: BulkAdvertisementDetails }[];
+};
+export type BulkAdvertisementResponse = {
+  property_id: number;
+  client_request_id: string;
+  outcome: "created" | "replayed";
+  requested_count: number;
+  created_count: number;
+  replayed_count: number;
+  drafts: { rentable_space_id: number; listing_id: number; initial_status: "draft" }[];
+};
+export type BulkAdvertisementIssue = { code: string; item_indices: number[]; field?: string };
+export type BulkAdvertisementError = {
+  code: "invalid_draft_batch" | "draft_batch_conflict" | "request_identity_conflict";
+  issues: BulkAdvertisementIssue[];
+};
+
+type InventoryConfirmRoom = { property_id: number; space_key: string; confirmed: true };
+
+const inventoryPropertiesPath = "/api/v1/users/me/properties";
+const inventorySpacesPath = "/api/v1/users/me/rentable-spaces";
+
+async function inventoryResource<T>(path: string, init: RequestInit): Promise<InventorySnapshot<T>> {
+  let etag: string | null = null;
+  const data = await requestJson<T>(path, init, (headers) => { etag = headers.get("ETag"); });
+  return { data, etag };
+}
+
+function inventoryWrite(
+  accessToken: string, method: "POST" | "PATCH", payload: object,
+  snapshot?: InventorySnapshot<{ row_version: number }>,
+): RequestInit {
+  const headers = new Headers({ Authorization: "Bearer " + accessToken });
+  if (snapshot !== undefined) {
+    const expected = '"' + snapshot.data.row_version + '"';
+    if (snapshot.etag !== expected) {
+      throw new ApiError("Load the latest saved version before making changes.", 428);
+    }
+    headers.set("If-Match", snapshot.etag);
+  }
+  return { cache: "no-store", method, headers, body: JSON.stringify(payload) };
+}
+
+export function getMyProperty(
+  accessToken: string, propertyId: number, signal?: AbortSignal,
+): Promise<InventorySnapshot<InventoryProperty>> {
+  return inventoryResource(inventoryPropertiesPath + "/" + propertyId, inventoryRead(accessToken, signal));
+}
+
+export function getMyInventoryRoom(
+  accessToken: string, roomId: number, signal?: AbortSignal,
+): Promise<InventorySnapshot<InventoryRoomRead>> {
+  return inventoryResource(inventorySpacesPath + "/" + roomId, inventoryRead(accessToken, signal));
+}
+
+export async function createMyProperty(accessToken: string, payload: InventoryCreateProperty) {
+  return inventoryResource<InventoryProperty>(inventoryPropertiesPath, inventoryWrite(accessToken, "POST", payload));
+}
+
+export async function updateMyProperty(
+  accessToken: string, snapshot: InventorySnapshot<InventoryProperty>, payload: Partial<PropertyFields>,
+) {
+  return inventoryResource<InventoryProperty>(
+    inventoryPropertiesPath + "/" + snapshot.data.property_id,
+    inventoryWrite(accessToken, "PATCH", payload, snapshot),
+  );
+}
+
+export async function createMyInventoryRoom(accessToken: string, propertyId: number, payload: InventoryCreateRoom) {
+  return inventoryResource<InventoryRoom>(
+    inventoryPropertiesPath + "/" + propertyId + "/rentable-spaces", inventoryWrite(accessToken, "POST", payload),
+  );
+}
+
+export function registerMyInventoryRooms(
+  accessToken: string, propertyId: number, payload: InventoryBulkRegistrationRequest,
+) {
+  return requestJson<InventoryBulkRegistrationResponse>(
+    inventoryPropertiesPath + "/" + propertyId + "/rentable-spaces/bulk",
+    { ...inventoryWrite(accessToken, "POST", payload), signal: AbortSignal.timeout(30_000) },
+  );
+}
+
+export async function createMyBulkAdvertisementDrafts(
+  accessToken: string, propertyId: number, payload: BulkAdvertisementRequest, signal: AbortSignal,
+) {
+  let status = 0;
+  const result = await requestJson<BulkAdvertisementResponse>(
+    inventoryPropertiesPath + "/" + propertyId + "/listing-drafts/bulk",
+    { ...inventoryWrite(accessToken, "POST", payload), signal },
+    (_headers, responseStatus) => { status = responseStatus; },
+  );
+  return { status, result };
+}
+
+export async function updateMyInventoryRoom(
+  accessToken: string, snapshot: InventorySnapshot<InventoryRoom>, payload: Pick<InventoryRoom, "name">,
+) {
+  return inventoryResource<InventoryRoom>(
+    inventorySpacesPath + "/" + snapshot.data.rentable_space_id,
+    inventoryWrite(accessToken, "PATCH", payload, snapshot),
+  );
+}
+
+export async function confirmMyInventoryRoom(
+  accessToken: string, snapshot: InventorySnapshot<InventoryRoom>, payload: InventoryConfirmRoom,
+) {
+  return inventoryResource<InventoryRoom>(
+    inventorySpacesPath + "/" + snapshot.data.rentable_space_id + "/confirm-membership",
+    inventoryWrite(accessToken, "POST", payload, snapshot),
+  );
+}
+
+export function getMyInventoryRooms(
+  accessToken: string,
+  { propertyId, provisional, ...options }: InventoryRoomOptions,
+  signal?: AbortSignal,
+): Promise<InventoryPage<InventoryRoomRead>> {
+  const query = inventoryPageQuery(options);
+  if (propertyId !== undefined) query.set("property_id", String(propertyId));
+  if (provisional !== undefined) query.set("provisional", String(provisional));
+  return requestJson<InventoryPage<InventoryRoomRead>>(
+    `/api/v1/users/me/rentable-spaces?${query}`,
+    inventoryRead(accessToken, signal),
+  );
+}
+
+export function getMyListings(accessToken: string, signal?: AbortSignal): Promise<Listing[]> {
   return requestJson<Listing[]>("/api/v1/users/me/listings", {
+    cache: "no-store",
+    signal,
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2647,13 +2917,16 @@ export type PublicListingLocation = {
 export function createListing(
   accessToken: string,
   payload: ListingCreateRequest,
+  rentableSpaceId?: number,
+  signal?: AbortSignal,
 ): Promise<Listing> {
   return requestJson<Listing>("/api/v1/listings", {
     method: "POST",
+    signal,
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(rentableSpaceId === undefined ? payload : { ...payload, rentable_space_id: rentableSpaceId }),
   });
 }
 
@@ -2743,8 +3016,10 @@ export function updateMyVacancy(
   });
 }
 
-export function getMyVacancies(accessToken: string): Promise<Vacancy[]> {
+export function getMyVacancies(accessToken: string, signal?: AbortSignal): Promise<Vacancy[]> {
   return requestJson<Vacancy[]>("/api/v1/users/me/vacancies", {
+    signal,
+    cache: "no-store",
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2808,6 +3083,7 @@ export function getMyVacancySummary(
   accessToken: string,
 ): Promise<VacancySummary> {
   return requestJson<VacancySummary>("/api/v1/users/me/vacancies/summary", {
+    cache: "no-store",
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2898,6 +3174,7 @@ export function getListingVacancyHistory(
   return requestJson<Vacancy[]>(
     `/api/v1/users/me/listings/${listingId}/vacancies/history`,
     {
+      cache: "no-store",
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },

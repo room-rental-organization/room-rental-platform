@@ -6,6 +6,7 @@ from app.models.listing import Listing
 from app.models.listing_moderation import ListingModeration
 from app.repositories.listing_repository import ListingRepository
 from app.schemas.listing import ListingResponse
+from app.services.inventory_workflow_guard import lock_listing_workflow
 from app.services.security_audit_service import record_security_audit
 from app.services.saved_search_alert_service import SavedSearchAlertService
 from app.services.trust_verification_service import (
@@ -80,6 +81,7 @@ class ListingModerationService:
         admin_id: int,
         reason: str | None = None,
     ) -> ListingResponse:
+        self._lock_publication(listing_id)
         listing = self._get_listing(listing_id)
         self._require_status(listing, self.PENDING_STATUS)
         try:
@@ -160,6 +162,7 @@ class ListingModerationService:
         admin_id: int,
         reason: str,
     ) -> ListingResponse:
+        self._lock_publication(listing_id)
         listing = self._get_listing(listing_id)
         self._require_status(listing, self.REMOVED_STATUS)
         try:
@@ -198,6 +201,12 @@ class ListingModerationService:
             self._db.rollback()
             raise
         return ListingResponse.model_validate(listing)
+
+    def _lock_publication(self, listing_id: int) -> None:
+        lock_listing_workflow(
+            self._db, listing_id, ModerationStateError,
+            missing=ModerationListingNotFoundError("Listing does not exist."),
+        )
 
     def _get_listing(self, listing_id: int) -> Listing:
         listing = self._listings.get_by_id(listing_id)

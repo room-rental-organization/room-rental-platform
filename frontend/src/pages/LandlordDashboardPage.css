@@ -1671,7 +1671,7 @@
   justify-content: center;
   padding: 18px;
   position: fixed;
-  z-index: 50;
+  z-index: 1100;
 }
 
 .vacancy-modal {
@@ -2409,8 +2409,7 @@
   margin: 5px 0 0;
 }
 
-.landlord-overview-vacancy-list,
-.landlord-overview-room-list {
+.landlord-overview-vacancy-list {
   display: grid;
   gap: 8px;
   list-style: none;
@@ -2418,8 +2417,7 @@
   padding: 0;
 }
 
-.landlord-overview-vacancy-list li,
-.landlord-overview-room-list li {
+.landlord-overview-vacancy-list li {
   align-items: center;
   background: #f8faf9;
   border: 1px solid #e8eeea;
@@ -2431,22 +2429,18 @@
   padding: 10px;
 }
 
-.landlord-overview-vacancy-list li > div,
-.landlord-overview-room-list li > div {
+.landlord-overview-vacancy-list li > div {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
 
-.landlord-overview-vacancy-list strong,
-.landlord-overview-room-list strong {
+.landlord-overview-vacancy-list strong {
   color: #30483e;
   font-size: 12px;
 }
 
-.landlord-overview-vacancy-list li > div > span,
-.landlord-overview-room-list li > div > span,
-.landlord-overview-room-list small {
+.landlord-overview-vacancy-list li > div > span {
   color: #77877e;
   font-size: 10px;
   overflow-wrap: anywhere;
@@ -2597,14 +2591,94 @@
     grid-template-columns: 1fr;
   }
 
-  .landlord-overview-vacancy-list li,
-  .landlord-overview-room-list li {
+  .landlord-overview-vacancy-list li {
     align-items: flex-start;
     flex-direction: column;
   }
 
-  .landlord-overview-room-list .secondary-button {
-    justify-content: center;
-    width: 100%;
-  }
+}
+
+.advertisement-source,
+.advertisement-form-fields {
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+  margin: 0;
+}
+
+.advertisement-form-fields {
+  border: 0;
+  padding: 0;
+}
+
+.advertisement-source {
+  background: #f3f6f3;
+  border: 1px solid #dce7dd;
+  border-radius: 12px;
+  padding: 12px 14px 14px;
+  margin-bottom: 16px;
+}
+
+.advertisement-source legend {
+  font-weight: 750;
+  padding-inline: 4px;
+}
+
+.advertisement-map-toggle,
+.advertisement-source .secondary-button {
+  justify-self: start;
+}
+
+.advertisement-source p,
+.advertisement-save-feedback p,
+.advertisement-save-feedback h3 {
+  margin: 0;
+}
+
+.advertisement-save-feedback,
+.advertisement-target-rooms {
+  display: grid;
+  gap: 10px;
+}
+
+.advertisement-save-feedback {
+  margin-bottom: 16px;
+}
+
+.landlord-form label.advertisement-suggestion-confirmation {
+  align-items: center;
+  background: #f3f6f3;
+  border-radius: 10px;
+  display: flex;
+  gap: 12px;
+  min-height: 48px;
+  padding: 11px 14px;
+}
+
+.landlord-form .advertisement-suggestion-confirmation input {
+  accent-color: var(--landlord-green-dark);
+  flex: 0 0 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  width: 20px;
+}
+
+.advertisement-map-toggle,
+.advertisement-source button,
+.advertisement-source select,
+.advertisement-source-label select,
+.advertisement-save-feedback button {
+  min-height: 44px;
+}
+
+.advertisement-target-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.advertisement-target-list li {
+  border-bottom: 1px solid #dce7dd;
+  overflow-wrap: anywhere;
 }

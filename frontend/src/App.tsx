@@ -26,6 +26,7 @@ import AdminAbuseIndicatorsPage from "./pages/AdminAbuseIndicatorsPage";
 import AdminNotificationOperationsPanel from "./components/AdminNotificationOperationsPanel";
 import ConversationsPage from "./pages/ConversationsPage";
 import LandlordDashboardPage from "./pages/LandlordDashboardPage";
+import { advertisedRoomId, draftListingId, matchDuplicateAdvertisement, matchFocusedVacancyPath, matchInventoryPath } from "./pages/inventoryRoutes";
 import LandlordTrustPage from "./pages/LandlordTrustPage";
 import ListingDetailsPage from "./pages/ListingDetailsPage";
 import ListingsPage from "./pages/ListingsPage";
@@ -72,6 +73,21 @@ function getListingReturnPath(): string | null {
   return returnTo !== null && /^\/listings\/\d+\/?$/.test(returnTo)
     ? returnTo
     : null;
+}
+
+const landlordSections = ["overview", "listings", "vacancies", "enquiries", "leads", "future", "performance", "account"] as const;
+
+function landlordSection(pathname: string, hash: string) {
+  if (/^\/landlord\/rooms\/?$/.test(pathname)) return "listings";
+  if (/^\/landlord\/vacancies\/?$/.test(pathname)) return "vacancies";
+  return landlordSections.find((section) => hash === "#" + section) ?? "overview";
+}
+
+function isLandlordInventoryDestination(path: string): boolean {
+  const view = matchInventoryPath(path);
+  return (view !== null && view.kind !== "missing") || advertisedRoomId(path) !== null || matchDuplicateAdvertisement(path) !== null
+    || draftListingId(path) !== null || matchFocusedVacancyPath(path) !== null
+    || /^\/landlord\/(rooms|vacancies)\/?$/.test(path);
 }
 
 function App() {
@@ -269,11 +285,16 @@ function App() {
       setSessionRestoreError(null);
       setSessionNotice(null);
       const returnPath = getListingReturnPath();
-      navigate(
-        currentProfile.roles.includes("tenant") && returnPath !== null
-          ? returnPath
-          : `/${dashboardRole}`,
-      );
+      const landlordReturn = new URLSearchParams(window.location.search).get("returnTo") ?? pathname;
+      if (currentProfile.roles.includes("landlord") && isLandlordInventoryDestination(landlordReturn)) {
+        navigate(landlordReturn);
+      } else {
+        navigate(
+          currentProfile.roles.includes("tenant") && returnPath !== null
+            ? returnPath
+            : `/${dashboardRole}`,
+        );
+      }
     } catch (error: unknown) {
       setErrorMessage(
         error instanceof Error
@@ -286,6 +307,10 @@ function App() {
   }
 
   function handleSignOut() {
+    clearSession("/");
+  }
+
+  function clearSession(nextPath: string) {
     let storageError: string | null = null;
     try {
       window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
@@ -301,7 +326,7 @@ function App() {
     setSessionRestoreError(null);
     setSessionNotice(null);
     setNotice(null);
-    navigate(storageError === null ? "/" : "/login");
+    navigate(storageError === null ? nextPath : "/login");
   }
 
   function retrySessionRestore() {
@@ -668,27 +693,54 @@ function App() {
     );
   }
 
+  const inventoryView = matchInventoryPath(pathname);
+  const duplicateAdvertisement = matchDuplicateAdvertisement(pathname);
+  const selectedAdvertRoomId = duplicateAdvertisement?.roomId ?? advertisedRoomId(pathname);
+  const selectedDraftId = draftListingId(pathname);
+  const focusedVacancy = matchFocusedVacancyPath(pathname);
+  const isRentalWorkspace = selectedAdvertRoomId !== null || selectedDraftId !== null || focusedVacancy !== null
+    || /^\/landlord\/(rooms|vacancies)\/?$/.test(pathname);
+  if (profile !== null && accessToken !== null && (inventoryView !== null || isRentalWorkspace || (
+    pathname === "/landlord" && getDashboardRole(profile.roles) === "landlord"
+  ))) {
+    if (!profile.roles.includes("landlord")) {
+      return (
+        <main className="page-shell">
+          <h1>Landlord access required</h1>
+          <p>My Properties is available to landlord accounts.</p>
+          <AppLink href={"/" + getDashboardRole(profile.roles)} onNavigate={navigate}>Go to your dashboard</AppLink>
+        </main>
+      );
+    }
+
+    const initialView = focusedVacancy !== null ? "vacancies" : selectedDraftId !== null ? "listings"
+      : inventoryView === null ? landlordSection(pathname, window.location.hash) : "overview";
+    return renderWithAssistant(
+      <LandlordDashboardPage
+        key={profile.user_id + ":" + accessToken + ":" + (inventoryView === null ? pathname : "inventory")}
+        accessToken={accessToken}
+        advertiseRoomId={selectedAdvertRoomId ?? undefined}
+        duplicateAdvertisement={duplicateAdvertisement ?? undefined}
+        draftToEditId={selectedDraftId ?? undefined}
+        focusedVacancy={focusedVacancy ?? undefined}
+        initialView={initialView}
+        inventoryView={inventoryView ?? undefined}
+        onNavigate={navigate}
+        onProfileUpdated={setProfile}
+        onSignOut={handleSignOut}
+        onInventoryReauthenticate={() => clearSession("/login?returnTo=" + encodeURIComponent(pathname))}
+        profile={profile}
+      />,
+    );
+  }
+
   if (
     profile !== null &&
     accessToken !== null &&
-    ["tenant", "landlord", "admin"].includes(pathname.slice(1))
+    ["tenant", "admin"].includes(pathname.slice(1))
   ) {
     const dashboardRole = getDashboardRole(profile.roles);
     if (pathname === `/${dashboardRole}`) {
-      if (dashboardRole === "landlord") {
-        return renderWithAssistant(
-          <LandlordDashboardPage
-            accessToken={accessToken}
-            onNavigate={navigate}
-            onProfileUpdated={(updatedProfile) =>
-              setProfile(updatedProfile)
-            }
-            onSignOut={handleSignOut}
-            profile={profile}
-          />,
-        );
-      }
-
       if (dashboardRole === "admin") {
         return (
           <AdminOperationsDashboardPage

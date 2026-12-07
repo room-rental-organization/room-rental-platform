@@ -1,5 +1,6 @@
 from datetime import date, datetime
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,7 @@ from app.repositories.vacancy_repository import (
 from app.services.notification_outbox_service import (
     NotificationOutboxService,
 )
+from app.services.inventory_workflow_guard import lock_listing_workflow
 from app.services.security_audit_service import (
     actor_role_for_user,
     record_security_audit,
@@ -85,6 +87,11 @@ class VacancyService:
         is_admin: bool = False,
         today: date | None = None,
     ) -> VacancyResponse:
+        lock_listing_workflow(
+            self._db, listing_id, VacancyConflictError,
+            landlord_id=None if is_admin else actor_user_id,
+            missing=VacancyNotFoundError("Room not found."),
+        )
         listing = self._listings.get_by_id(listing_id)
         if listing is None:
             raise VacancyNotFoundError("Room not found.")
@@ -163,6 +170,7 @@ class VacancyService:
         is_admin: bool = False,
         today: date | None = None,
     ) -> VacancyResponse:
+        self._lock_vacancy_workflow(vacancy_id, None if is_admin else actor_user_id)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -225,6 +233,7 @@ class VacancyService:
         is_admin: bool = False,
         today: date | None = None,
     ) -> VacancyResponse:
+        self._lock_vacancy_workflow(vacancy_id, None if is_admin else actor_user_id)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -258,6 +267,7 @@ class VacancyService:
         *,
         is_admin: bool = False,
     ) -> VacancyResponse:
+        self._lock_vacancy_workflow(vacancy_id, None if is_admin else actor_user_id)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -287,6 +297,7 @@ class VacancyService:
         is_admin: bool = False,
         today: date | None = None,
     ) -> VacancyResponse:
+        self._lock_vacancy_workflow(vacancy_id, None if is_admin else actor_user_id)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -320,6 +331,7 @@ class VacancyService:
         *,
         is_admin: bool = False,
     ) -> VacancyResponse:
+        self._lock_vacancy_workflow(vacancy_id, None if is_admin else actor_user_id, allow_archived=True)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -348,6 +360,7 @@ class VacancyService:
         *,
         now: datetime | None = None,
     ) -> bool:
+        self._lock_vacancy_workflow(vacancy_id, allow_archived=True)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -384,10 +397,14 @@ class VacancyService:
     def expire_due_vacancies(self, *, now: datetime | None = None) -> int:
         current_time = now or datetime.now()
         due_vacancy_ids = self._vacancies.list_due_for_expiry(current_time)
-        return sum(
-            self.expire(vacancy_id, now=current_time)
-            for vacancy_id in due_vacancy_ids
-        )
+        expired = 0
+        for vacancy_id in due_vacancy_ids:
+            if self.expire(vacancy_id, now=current_time):
+                expired += 1
+            else:
+                # A stale candidate must release its locks before the next property.
+                self._db.rollback()
+        return expired
 
     def complete(
         self,
@@ -397,6 +414,7 @@ class VacancyService:
         *,
         is_admin: bool = False,
     ) -> VacancyCompletionResponse:
+        self._lock_vacancy_workflow(vacancy_id, None if is_admin else landlord_id)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -682,6 +700,7 @@ class VacancyService:
         lead_id: int,
         landlord_id: int,
     ) -> Lead:
+        self._lock_vacancy_workflow(vacancy_id, landlord_id)
         vacancy = self._vacancies.get_by_id(vacancy_id, for_update=True)
         if vacancy is None:
             raise VacancyNotFoundError("Vacancy not found.")
@@ -779,6 +798,16 @@ class VacancyService:
             filled=counts.get(self.FILLED, 0),
             cancelled=counts.get(self.CANCELLED, 0),
             expired=counts.get(self.EXPIRED, 0),
+        )
+
+    def _lock_vacancy_workflow(
+        self, vacancy_id: int, landlord_id: int | None = None, *, allow_archived: bool = False,
+    ) -> None:
+        listing_id = select(Vacancy.listing_id).where(Vacancy.vacancy_id == vacancy_id).scalar_subquery()
+        lock_listing_workflow(
+            self._db, listing_id, VacancyStateError, landlord_id=landlord_id,
+            allow_archived=allow_archived,
+            missing=VacancyNotFoundError("Vacancy not found."),
         )
 
     def _require_management_permission(

@@ -13,9 +13,10 @@ describe("notification preferences panel", () => {
       />,
     );
 
-    expect(markup).toContain("Notification settings");
-    expect(markup).toContain("account and security notices");
+    expect(markup).toContain("Notification preferences");
+    expect(markup).toContain("whether they arrive in-app or by WhatsApp");
     expect(markup).toContain("do not change Ready-to-Move participation");
+    expect(markup).toContain("Manage WhatsApp relay settings");
     expect(markup).toContain("Loading notification settings");
   });
 });

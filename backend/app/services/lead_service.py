@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -25,6 +26,7 @@ from app.schemas.report import ReportHistoryResponse
 from app.services.notification_outbox_service import (
     NotificationOutboxService,
 )
+from app.services.inventory_workflow_guard import lock_listing_workflow
 from app.services.security_audit_service import record_security_audit
 
 
@@ -272,6 +274,7 @@ class LeadService:
         stage: str,
         note: str,
     ) -> AdminLeadDetailResponse:
+        self._lock_lead_workflow(lead_id)
         lead = self._leads.get_for_admin(lead_id, for_update=True)
         if lead is None:
             raise LeadNotFoundError("Lead does not exist.")
@@ -336,6 +339,7 @@ class LeadService:
         admin_id: int,
         reason: str,
     ) -> AdminLeadDetailResponse:
+        self._lock_lead_workflow(lead_id)
         lead = self._leads.get_for_admin(lead_id, for_update=True)
         if lead is None:
             raise LeadNotFoundError("Lead does not exist.")
@@ -419,11 +423,21 @@ class LeadService:
             reason,
         )
 
+    def _lock_lead_workflow(self, lead_id: int, landlord_id: int | None = None) -> None:
+        listing = select(Lead.listing_id).where(Lead.lead_id == lead_id)
+        if landlord_id is not None:
+            listing = listing.where(Lead.landlord_id == landlord_id)
+        lock_listing_workflow(
+            self._db, listing.scalar_subquery(), LeadStateError,
+            missing=LeadNotFoundError("Lead does not exist."),
+        )
+
     def _get_for_landlord_update(
         self,
         lead_id: int,
         landlord_id: int,
     ) -> Lead:
+        self._lock_lead_workflow(lead_id, landlord_id)
         lead = self._leads.get_for_landlord(
             lead_id,
             landlord_id,

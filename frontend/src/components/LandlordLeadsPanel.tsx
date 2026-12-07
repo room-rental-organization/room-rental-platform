@@ -330,10 +330,7 @@ export default function LandlordLeadsPanel({
       <div className="landlord-section-heading">
         <div>
           <p className="landlord-section-eyebrow">LEAD CONVERSION</p>
-          <h2 id="landlord-leads-heading">Leads &amp; rentals</h2>
-          <p className="landlord-panel-subtitle">
-            Track each tenant enquiry through to an outcome.
-          </p>
+          <h2 id="landlord-leads-heading">Lead pipeline</h2>
         </div>
         <button
           className="secondary-button"
@@ -386,7 +383,7 @@ export default function LandlordLeadsPanel({
       {!isLoading && errorMessage === null && leads.length === 0 && (
         <p className="landlord-empty-state">
           No leads yet. Leads are created automatically when tenants send
-          contact requests for your listings.
+          contact requests for your rooms.
         </p>
       )}
 
@@ -433,7 +430,7 @@ export default function LandlordLeadsPanel({
                     <p>
                       {request?.listing_title ??
                         listing?.title ??
-                        "Listing"}
+                        "Room"}
                     </p>
                     <p>Enquiry received {formatDate(lead.created_at)}</p>
                   </div>

@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.models.lead import Lead
 from app.models.listing import Listing
 from app.models.report import Report, ReportHistory
 from app.repositories.lead_repository import LeadRepository
@@ -12,6 +14,7 @@ from app.repositories.report_repository import ReportRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.report import ReportCreateRequest, ReportResponse
 from app.services.listing_service import ListingService
+from app.services.inventory_workflow_guard import lock_listing_workflow
 from app.services.lead_service import LeadService, LeadStateError
 from app.services.security_audit_service import (
     actor_role_for_user,
@@ -72,6 +75,13 @@ class ReportService:
         )
         lead = None
         if request.target == "lead":
+            listing_id = select(Lead.listing_id).where(
+                Lead.lead_id == (request.lead_id or 0), Lead.tenant_id == tenant_id,
+            ).scalar_subquery()
+            lock_listing_workflow(
+                self._db, listing_id, ReportStateError,
+                missing=ReportTargetNotFoundError("The lead is not available for reporting."),
+            )
             lead = self._leads.get_for_tenant(
                 request.lead_id or 0,
                 tenant_id,

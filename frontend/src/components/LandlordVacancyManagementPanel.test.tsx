@@ -8,6 +8,7 @@ import type {
 } from "../api";
 import type { Listing } from "../types/listing";
 import LandlordVacancyManagementPanel, {
+  getEligibleVacancyListings,
   VacancyCard,
   VacancyLifecycleHistory,
   VacancyMatchResults,
@@ -121,6 +122,36 @@ const vacancyMatches: VacancyMatchPage = {
 };
 
 describe("Landlord vacancy management components", () => {
+  it("only offers active rooms without an upcoming, open, or paused vacancy", () => {
+    const activeStatuses = [
+      "upcoming",
+      "open",
+      "paused",
+      "filled",
+      "cancelled",
+      "expired",
+    ] as const;
+    const listings = [
+      listing,
+      { ...listing, listing_id: 13, status: "draft" as const },
+      ...activeStatuses.map((_, index) => ({
+        ...listing,
+        listing_id: 14 + index,
+      })),
+    ];
+    const vacancies = activeStatuses.map((status, index) => ({
+      ...vacancy(status),
+      listing_id: 14 + index,
+    }));
+
+    expect(
+      getEligibleVacancyListings(listings, vacancies, true).map(
+        (eligibleListing) => eligibleListing.listing_id,
+      ),
+    ).toEqual([12, 17, 18, 19]);
+    expect(getEligibleVacancyListings(listings, vacancies, false)).toEqual([]);
+  });
+
   it("shows room details, status, rent, date, and vacancy actions", () => {
     const markup = renderToStaticMarkup(
       <VacancyCard
@@ -228,7 +259,7 @@ describe("Landlord vacancy management components", () => {
       />,
     );
 
-    expect(markup).toContain("Vacancy management");
+    expect(markup).toContain("Vacancy records");
     expect(markup).toContain("Loading your vacancy records");
   });
 

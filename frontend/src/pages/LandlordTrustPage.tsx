@@ -254,7 +254,11 @@ export default function LandlordTrustPage({
           {workspaceRole === "tenant" ? "Tenant" : "Landlord"} workspace · Trust
           centre
         </p>
-        <h1 id="trust-heading">Verification centre</h1>
+        <h1 id="trust-heading">
+          {workspaceRole === "landlord"
+            ? "Trust & Verification"
+            : "Verification centre"}
+        </h1>
         <p className="intro">
           Verification is reviewed by an administrator. It confirms checks at a
           point in time and does not guarantee that a person or property is
@@ -418,13 +422,13 @@ export default function LandlordTrustPage({
                         marginBottom: 12,
                       }}
                     >
-                      Listing
+                      Room
                       <select
                         onChange={(event) => setListingId(event.target.value)}
                         required
                         value={listingId}
                       >
-                        <option value="">Select one of your listings</option>
+                        <option value="">Select one of your rooms</option>
                         {listings.map((listing) => (
                           <option
                             key={listing.listing_id}
@@ -520,7 +524,7 @@ export default function LandlordTrustPage({
                           ? "Tenant identity"
                           : request.verification_type === "landlord_identity"
                             ? "Landlord identity"
-                            : `Property authorization · Listing #${request.listing_id}`}
+                            : `Property authorization · Room #${request.listing_id}`}
                       </strong>
                       {" · "}
                       <span className="role-chip">

@@ -10,19 +10,23 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Numeric,
     String,
     Text,
+    UniqueConstraint,
+    and_,
     func,
 )
 from sqlalchemy.dialects.postgresql import ENUM
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.area import Area
 from app.models.amenity import Amenity, listing_amenities
+from app.models.inventory import RentableSpace
 
 
 class Listing(Base):
@@ -50,6 +54,13 @@ class Listing(Base):
             "availability_status IN ('available', 'reserved', 'occupied')",
             name="listings_availability_status_check",
         ),
+        ForeignKeyConstraint(
+            ["rentable_space_id", "landlord_id"],
+            ["rentable_spaces.rentable_space_id", "rentable_spaces.landlord_id"],
+            name="listings_rentable_space_landlord_fkey",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("rentable_space_id", name="listings_rentable_space_key"),
         Index("listings_landlord_id_idx", "landlord_id", "listing_id"),
     )
 
@@ -69,6 +80,14 @@ class Listing(Base):
         nullable=False,
     )
     area: Mapped[Area] = relationship(lazy="joined")
+    rentable_space_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Changing the linked space must not change the listing owner.
+    rentable_space: Mapped[RentableSpace | None] = relationship(
+        primaryjoin=lambda: and_(
+            foreign(Listing.rentable_space_id) == RentableSpace.rentable_space_id,
+            Listing.landlord_id == RentableSpace.landlord_id,
+        ),
+    )
     title: Mapped[str] = mapped_column(String(150), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     room_type: Mapped[str] = mapped_column(

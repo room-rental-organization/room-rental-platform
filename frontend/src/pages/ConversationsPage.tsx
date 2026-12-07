@@ -373,9 +373,11 @@ export default function ConversationsPage({
         <header className="conversations-header">
           <div>
             <p className="eyebrow">Room Rentals</p>
-            <h1>Your conversations</h1>
+            <h1>Messages</h1>
             <p className="intro">
-              Talk with tenants and landlords about room enquiries.
+              {profile.roles.includes("landlord")
+                ? "Manage conversations with tenants about their room enquiries."
+                : "Manage conversations with landlords about your room enquiries."}
             </p>
           </div>
           <nav aria-label="Conversation navigation">
@@ -426,11 +428,14 @@ export default function ConversationsPage({
               aria-labelledby="whatsapp-settings-heading"
               className="whatsapp-settings"
             >
-              <h3 id="whatsapp-settings-heading">WhatsApp relay</h3>
+              <h3 id="whatsapp-settings-heading">
+                WhatsApp relay settings
+              </h3>
               <p>
-                Message through the platform’s WhatsApp Business number.
-                Participants never see each other’s phone numbers. Send STOP on
-                WhatsApp or unlink here to opt out.
+                Manage the platform’s WhatsApp integration for conversations.
+                Participants never see each other’s phone numbers. These
+                settings are separate from notification preferences. Send STOP
+                on WhatsApp or unlink here to opt out.
               </p>
               {whatsappError !== null && (
                 <p className="message message-error" role="alert">

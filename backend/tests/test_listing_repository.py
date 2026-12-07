@@ -2,7 +2,7 @@ import unittest
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
@@ -179,6 +179,28 @@ class ListingRepositoryTests(unittest.TestCase):
         result = self.repository.get_latest_moderation_decisions([])
 
         self.assertEqual(result, {})
+
+    def test_listing_reads_work_when_the_inventory_column_is_absent(self) -> None:
+        listing = self.make_listing(505, "active", datetime(2026, 10, 1))
+        listing.latitude = -26.13
+        listing.longitude = 28.06
+        self.session.add(listing)
+        self.session.flush()
+        self.add_decision(505, "approved", datetime(2026, 10, 2))
+        self.session.commit()
+
+        fields = ", ".join(column.name for column in Listing.__table__.columns if column.name != "rentable_space_id")
+        self.session.execute(text(f"CREATE TABLE pre_inventory_listings AS SELECT {fields} FROM listings"))
+        self.session.execute(text("DROP TABLE listings"))
+        self.session.execute(text("ALTER TABLE pre_inventory_listings RENAME TO listings"))
+        self.session.commit()
+        self.session.expunge_all()
+
+        service = ListingService(self.repository)
+        self.assertEqual([row.listing_id for row in service.list_public_listings()], [505])
+        self.assertEqual(service.get_public_listing(505).listing_id, 505)
+        self.assertEqual(service.get_public_listing_location(505).approximate_latitude, -26.13)
+        self.assertEqual([row.listing_id for row in self.repository.list_for_landlord(1)], [505])
 
     def test_public_listing_search_has_constant_queries_and_preserves_visibility(
         self,

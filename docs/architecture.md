@@ -148,7 +148,7 @@ is marked failed rather than retried, to avoid duplicate messages. A periodic
 database heartbeat records aggregate worker metrics without contact details.
 
 Before deployment, reconcile the target database revision with the Alembic
-lineage and apply all migrations through local head `20261203_03`. Do not
+lineage and apply all migrations through local head `20261207_02`. Do not
 start the worker against a database missing the outbox,
 delivery, preference, or scheduling schema. Configure the API and worker with
 the same database settings. WhatsApp delivery additionally requires Meta

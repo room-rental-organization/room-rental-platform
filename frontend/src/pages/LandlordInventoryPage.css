@@ -1,0 +1,663 @@
+﻿.landlord-inventory {
+  --inventory-border: #dce7dd;
+  --inventory-surface: #fff;
+  --inventory-text: #203b30;
+  --inventory-secondary: #4f675c;
+  color: var(--inventory-text);
+  display: grid;
+  gap: 25px;
+  min-width: 0;
+}
+
+.landlord-inventory h1,
+.landlord-inventory h2,
+.landlord-inventory h3,
+.landlord-inventory p,
+.landlord-inventory dl,
+.landlord-inventory dd {
+  margin: 0;
+}
+
+.inventory-heading h1 {
+  font-size: clamp(1.85rem, 4vw, 2.65rem);
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+}
+
+.inventory-heading h1:focus {
+  outline: none;
+}
+
+.inventory-heading p,
+.inventory-section-heading p,
+.inventory-location,
+.inventory-card-heading p,
+.inventory-empty p {
+  color: var(--inventory-secondary);
+  overflow-wrap: anywhere;
+}
+
+.inventory-heading p {
+  margin-top: 7px;
+}
+
+.landlord-inventory .inventory-section-title {
+  font-size: 1.22rem;
+  letter-spacing: -0.015em;
+  margin-bottom: 11px;
+}
+
+.inventory-section-heading {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 11px 18px;
+  justify-content: space-between;
+  margin-bottom: 13px;
+}
+
+.landlord-inventory .inventory-section-heading h2 {
+  margin-bottom: 3px;
+}
+
+.inventory-section-heading p,
+.inventory-location,
+.inventory-card-heading p {
+  font-size: 0.88rem;
+}
+
+.inventory-metrics {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.inventory-metric {
+  background: var(--inventory-surface);
+  border: 1px solid var(--inventory-border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 3px;
+  justify-content: start;
+  min-width: 0;
+  padding: 12px;
+}
+
+.inventory-metric dd {
+  color: var(--landlord-green-dark);
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-variant-numeric: tabular-nums;
+  font-weight: 730;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.inventory-metric dt,
+.inventory-card-counts dt {
+  color: var(--inventory-secondary);
+  font-size: 0.83rem;
+  overflow-wrap: anywhere;
+}
+
+.inventory-metric[data-emphasis="review"] {
+  background: #fff8e9;
+  border-color: #ead5a7;
+}
+
+.inventory-metric[data-emphasis="review"] dd,
+.inventory-metric[data-emphasis="review"] dt {
+  color: #6d4c0b;
+}
+
+.inventory-review {
+  align-items: center;
+  background: #eff4ee;
+  border: 1px solid var(--inventory-border);
+  border-radius: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 11px 14px;
+}
+
+.inventory-review p {
+  color: var(--inventory-secondary);
+  font-size: 0.87rem;
+}
+
+.inventory-link {
+  align-items: center;
+  align-self: start;
+  color: var(--landlord-green-dark);
+  display: inline-flex;
+  font-size: 0.9rem;
+  font-weight: 700;
+  gap: 8px;
+  min-height: 44px;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+}
+
+.inventory-link:hover,
+.inventory-link:focus-visible {
+  text-decoration-color: currentColor;
+}
+
+.inventory-back {
+  justify-self: start;
+  margin-bottom: -16px;
+}
+
+.inventory-filters {
+  background: #edf3ee;
+  border: 1px solid var(--inventory-border);
+  border-radius: 10px;
+  display: inline-flex;
+  padding: 2px;
+}
+
+.inventory-filters button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--inventory-secondary);
+  font-size: 0.88rem;
+  font-weight: 650;
+  min-height: 44px;
+  padding: 5px 13px;
+}
+
+.inventory-filters button[aria-pressed="true"] {
+  background: var(--inventory-surface);
+  border-color: var(--inventory-border);
+  color: var(--landlord-green-dark);
+}
+
+.inventory-property-list,
+.inventory-room-list {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.inventory-panel {
+  background: var(--inventory-surface);
+  border: 1px solid var(--inventory-border);
+  border-radius: 14px;
+  min-width: 0;
+  padding: 14px;
+}
+
+.inventory-property-card,
+.inventory-room-card,
+.inventory-detail {
+  display: grid;
+  gap: 12px;
+}
+
+.inventory-property-card {
+  grid-template-rows: auto 1fr auto;
+}
+
+.inventory-card-heading {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 14px;
+  justify-content: space-between;
+}
+
+.inventory-card-heading h3 {
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.inventory-card-heading h2 {
+  font-size: clamp(1.4rem, 3vw, 1.9rem);
+  overflow-wrap: anywhere;
+}
+
+.inventory-card-counts,
+.inventory-room-facts {
+  background: #f3f6f3;
+  border-radius: 9px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 9px 11px;
+}
+
+.inventory-card-counts dd {
+  color: var(--inventory-text);
+  font-size: 1.07rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.inventory-room-facts {
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+}
+
+.inventory-room-facts .inventory-room-date {
+  color: var(--inventory-secondary);
+  font-weight: 400;
+}
+
+.inventory-room-facts dt,
+.inventory-room-facts dd {
+  font-size: 0.83rem;
+  overflow-wrap: anywhere;
+}
+
+.inventory-room-facts dt {
+  color: var(--inventory-secondary);
+}
+
+.inventory-room-facts dd {
+  font-weight: 650;
+}
+
+.inventory-badges,
+.inventory-management {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+}
+
+.inventory-badge {
+  background: #edf1ee;
+  border-radius: 999px;
+  color: #45564c;
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 4px 9px;
+}
+
+.inventory-badge[data-tone="green"] {
+  background: #e5f3e7;
+  color: #215638;
+}
+
+.inventory-badge[data-tone="amber"] {
+  background: #fcf0d3;
+  color: #694607;
+}
+
+.inventory-empty h3 {
+  font-size: 1rem;
+}
+
+.inventory-feedback {
+  background: #eef4f0;
+  border-radius: 9px;
+  color: #354f43;
+  padding: 9px 12px;
+}
+
+.inventory-room-list,
+.inventory-feedback + .inventory-room-list {
+  margin-top: 8px;
+}
+
+.inventory-feedback-error {
+  align-items: center;
+  background: #fff3eb;
+  color: #673e2e;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  justify-content: space-between;
+}
+
+.inventory-pagination {
+  align-items: center;
+  color: var(--inventory-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.landlord-inventory .secondary-button {
+  min-height: 44px;
+}
+
+.inventory-pagination button[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (max-width: 680px) {
+  .landlord-page[data-view="properties"] .landlord-brand > span:last-child {
+    display: none;
+  }
+}
+
+@media (min-width: 680px) {
+  .landlord-inventory {
+    gap: 29px;
+  }
+
+  .inventory-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .inventory-metric,
+  .inventory-panel {
+    padding: 16px;
+  }
+}
+
+@media (min-width: 960px) {
+  .inventory-property-list,
+  .inventory-room-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1300px) {
+  .landlord-inventory {
+    max-width: 1340px;
+  }
+
+  .inventory-metrics[data-layout="portfolio"] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .inventory-metrics[data-layout="property"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+
+.inventory-actions,
+.inventory-form-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.landlord-inventory a.primary-button {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+  padding: 8px 16px;
+  text-decoration: none;
+}
+
+.inventory-registration {
+  display: grid;
+  gap: 14px;
+  max-width: 710px;
+  width: 100%;
+}
+
+.inventory-registration h2:focus {
+  outline: none;
+}
+
+.inventory-registration-form fieldset {
+  border: 0;
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.inventory-registration-form fieldset input,
+.inventory-registration-form fieldset select {
+  min-height: 44px;
+}
+
+.inventory-registration .inventory-confirmation {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  min-height: 44px;
+}
+
+.inventory-registration-form .inventory-confirmation input {
+  flex: 0 0 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  width: 20px;
+}
+
+.inventory-registration .inventory-form-review {
+  background: #f3f6f3;
+  border-radius: 10px;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.inventory-form-review dt {
+  color: var(--inventory-secondary);
+  font-size: 0.84rem;
+}
+
+.inventory-form-review dd {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.inventory-picker {
+  display: grid;
+  gap: 8px;
+}
+
+.inventory-registration .inventory-form-actions .secondary-button {
+  min-height: 44px;
+}
+
+@media (min-width: 600px) {
+  .inventory-registration {
+    padding: 24px;
+  }
+
+  .inventory-registration .inventory-form-review {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+
+.inventory-bulk {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.inventory-bulk > .inventory-link {
+  justify-self: start;
+}
+
+.bulk-intro,
+.inventory-bulk .inventory-feedback {
+  display: grid;
+  gap: 8px;
+}
+
+.bulk-intro p,
+.bulk-review > p,
+.bulk-registered-rooms span {
+  color: var(--inventory-secondary);
+}
+
+.inventory-bulk button,
+.inventory-bulk .landlord-form input {
+  min-height: 44px;
+}
+
+.bulk-generator legend {
+  font-size: 1.05rem;
+  font-weight: 750;
+  margin-bottom: 10px;
+}
+
+.bulk-generator-fields {
+  align-items: end;
+  background: #f3f6f3;
+  border-radius: 12px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 14px;
+}
+
+.bulk-generator-fields > :first-child,
+.bulk-generator-fields > :last-child {
+  grid-column: 1 / -1;
+}
+
+.bulk-review-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  justify-content: space-between;
+}
+
+.bulk-review-heading span {
+  color: var(--inventory-secondary);
+  font-size: 0.88rem;
+}
+
+.bulk-room-rows,
+.bulk-registered-rooms {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.bulk-room-row {
+  align-items: start;
+  border: 1px solid var(--inventory-border);
+  border-radius: 10px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+}
+
+.bulk-room-row h4 {
+  font-size: 0.91rem;
+  margin: 0;
+}
+
+.bulk-room-row .secondary-button {
+  justify-self: end;
+  padding-inline: 12px;
+}
+
+.bulk-generator-fields label,
+.bulk-room-row label {
+  min-width: 0;
+}
+
+.inventory-bulk .bulk-confirmation {
+  align-items: center;
+  background: #f3f6f3;
+  border-radius: 10px;
+  cursor: pointer;
+  display: flex;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 12px;
+}
+
+.inventory-bulk .bulk-confirmation input {
+  accent-color: var(--landlord-green-dark);
+  flex: 0 0 20px;
+  height: 20px;
+  margin: 0;
+  min-height: 20px;
+  padding: 0;
+  width: 20px;
+}
+
+.bulk-add-row {
+  justify-self: start;
+}
+
+.inventory-bulk .bulk-field-error {
+  color: #982823;
+  font-size: 0.88rem;
+  margin: 0;
+}
+
+ul.bulk-field-error {
+  padding-inline-start: 20px;
+}
+
+.inventory-bulk input[aria-invalid="true"] {
+  border-color: #ac352e;
+}
+
+.bulk-counts {
+  background: #f3f6f3;
+  border-radius: 10px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  padding: 14px;
+}
+
+.bulk-registered-rooms li {
+  align-items: center;
+  border-bottom: 1px solid var(--inventory-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
+  overflow-wrap: anywhere;
+}
+
+.bulk-sr-only {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+@media (min-width: 700px) {
+  .bulk-generator-fields {
+    grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  }
+
+  .bulk-generator-fields > :first-child,
+  .bulk-generator-fields > :last-child {
+    grid-column: auto;
+  }
+
+  .bulk-room-row {
+    align-items: center;
+    grid-template-columns: 112px repeat(2, minmax(0, 1fr)) auto;
+  }
+
+  .bulk-remove-row {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  .bulk-room-row .bulk-field-error {
+    grid-column: 2 / 4;
+  }
+}
+

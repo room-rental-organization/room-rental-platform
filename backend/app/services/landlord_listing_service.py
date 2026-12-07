@@ -2,10 +2,12 @@ import logging
 from datetime import datetime
 from typing import BinaryIO
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.models.amenity import Amenity
+from app.models.inventory import RentableSpace
 from app.models.listing import Listing
 from app.repositories.amenity_repository import AmenityRepository
 from app.repositories.area_repository import AreaRepository
@@ -16,6 +18,13 @@ from app.schemas.landlord_listing import (
     ListingUpdateRequest,
 )
 from app.schemas.listing import LandlordListingResponse
+from app.services.inventory_workflow_guard import lock_listing_workflow
+from app.services.inventory_service import (
+    InventoryConflictError,
+    InventoryNotFoundError,
+    InventoryService,
+    is_listing_space_conflict,
+)
 from app.services.photo_storage import (
     CloudinaryPhotoStorage,
     PhotoStorageError,
@@ -78,35 +87,65 @@ class LandlordListingService:
         changes: ListingCreateRequest,
         *,
         commit: bool = True,
+        rentable_space_id: int | None = None,
     ) -> LandlordListingResponse:
         self._require_area(changes.area_id)
         amenities = self._get_amenities(changes.amenities)
-        listing = Listing(
-            landlord_id=landlord_id,
-            status=self.DRAFT_STATUS,
-            availability_status="available",
-            **changes.model_dump(exclude={"amenities"}),
-            amenities=amenities,
-        )
-
         try:
-            self._listings.add(listing)
-            record_security_audit(
-                self._db,
-                actor_user_id=landlord_id,
-                actor_role="landlord",
-                action_type="listing.created",
-                resource_type="listing",
-                resource_id=listing.listing_id,
-                monitor_abuse=True,
-            )
-        except SQLAlchemyError:
+            space = None
+            if rentable_space_id is not None:
+                space = InventoryService(self._db).lock_unlinked_space_for_listing(landlord_id, rentable_space_id)
+
+            listing = self._insert_draft(landlord_id, changes, amenities, space)
+            if commit:
+                self._db.commit()
+        except IntegrityError as exc:
+            self._db.rollback()
+            if rentable_space_id is not None and is_listing_space_conflict(exc):
+                raise InventoryConflictError("This rentable space already has a canonical listing.") from None
+            raise
+        except StaleDataError:
+            self._db.rollback()
+            if rentable_space_id is not None:
+                raise InventoryConflictError("Rentable space changed. Refresh and retry.") from None
+            raise
+        except (InventoryConflictError, InventoryNotFoundError, SQLAlchemyError):
             self._db.rollback()
             raise
 
-        if commit:
-            self._commit()
         return LandlordListingResponse.model_validate(listing)
+
+    def stage_locked_room_draft(self, space: RentableSpace, changes: ListingCreateRequest) -> int:
+        """Stage a draft for a room locked and checked by the owning batch transaction."""
+        self._require_area(changes.area_id)
+        amenities = self._get_amenities(changes.amenities)
+        return self._insert_draft(space.landlord_id, changes, amenities, space).listing_id
+
+    def _insert_draft(
+        self, landlord_id: int, changes: ListingCreateRequest, amenities: list[Amenity], space: RentableSpace | None,
+    ) -> Listing:
+        listing = Listing(
+            landlord_id=landlord_id,
+            rentable_space_id=None if space is None else space.rentable_space_id,
+            status=self.DRAFT_STATUS,
+            availability_status="available",
+            **changes.model_dump(exclude={"amenities", "rentable_space_id"}),
+            amenities=amenities,
+        )
+        self._listings.add(listing)
+        record_security_audit(
+            self._db,
+            actor_user_id=landlord_id,
+            actor_role="landlord",
+            action_type="listing.created",
+            resource_type="listing",
+            resource_id=listing.listing_id,
+            monitor_abuse=True,
+        )
+        if space is not None:
+            InventoryService(self._db).record_listing_link(space)
+            self._db.flush()
+        return listing
 
     def update_listing(
         self,
@@ -151,6 +190,10 @@ class LandlordListingService:
         landlord_id: int,
         listing_id: int,
     ) -> LandlordListingResponse:
+        lock_listing_workflow(
+            self._db, listing_id, ListingStateError, landlord_id=landlord_id,
+            missing=ListingNotFoundError("Listing does not exist."),
+        )
         listing = self._get_owned(landlord_id, listing_id)
         if listing.status == self.PENDING_STATUS:
             return LandlordListingResponse.model_validate(listing)
@@ -186,6 +229,10 @@ class LandlordListingService:
         listing_id: int,
         availability_status: AvailabilityStatus,
     ) -> LandlordListingResponse:
+        lock_listing_workflow(
+            self._db, listing_id, ListingStateError, landlord_id=landlord_id,
+            missing=ListingNotFoundError("Listing does not exist."),
+        )
         listing = self._get_owned(landlord_id, listing_id)
         if listing.status != self.ACTIVE_STATUS:
             raise ListingStateError(
