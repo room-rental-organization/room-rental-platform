@@ -452,16 +452,25 @@ function App() {
     accessToken !== null &&
     (profile.roles.includes("tenant") || profile.roles.includes("landlord"))
   ) {
-    return (
-      <SupportCasesPage
-        accessToken={accessToken}
-        onBack={() =>
-          navigate(
-            profile.roles.includes("landlord") ? "/landlord" : "/tenant",
-          )
-        }
+    const workspaceRole = profile.roles.includes("landlord")
+      ? "landlord"
+      : "tenant";
+    return renderWithAssistant(
+      <WorkspaceShell
+        role={workspaceRole}
+        currentPath="/support"
+        title="Support requests"
+        showHeader={false}
         profile={profile}
-      />
+        onNavigate={navigate}
+        onSignOut={handleSignOut}
+      >
+        <SupportCasesPage
+          accessToken={accessToken}
+          onBack={() => navigate(`/${workspaceRole}`)}
+          profile={profile}
+        />
+      </WorkspaceShell>,
     );
   }
 

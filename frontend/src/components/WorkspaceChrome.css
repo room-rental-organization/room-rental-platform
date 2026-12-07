@@ -106,20 +106,6 @@
   padding: 0;
   max-width: none;
 }
-.workspace-tenant-header {
-  flex-wrap: wrap;
-}
-.workspace-current-account {
-  color: #52665a;
-  font-size: 0.875rem;
-  width: 100%;
-}
-.tenant-nav-link[aria-current="page"] {
-  color: #176b55;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 6px;
-}
 @media (max-width: 800px) {
   .role-workspace-content {
     padding: 24px 16px;
@@ -155,8 +141,18 @@
   .role-workspace-page:not(.tenant-page) {
     flex-direction: column;
   }
-  .workspace-tenant-header .tenant-nav {
-    flex-wrap: wrap;
-    gap: 12px;
+}
+
+@media (min-width: 801px) and (max-width: 900px) {
+  .workspace-sidepanel.landlord-sidebar {
+    align-items: stretch;
+    flex-basis: 196px;
+    padding: 24px 14px 18px;
+  }
+  .workspace-sidepanel.landlord-sidebar .landlord-sidebar-nav .workspace-nav-item {
+    font-size: 13px;
+    gap: 8px;
+    justify-content: flex-start;
+    width: 100%;
   }
 }

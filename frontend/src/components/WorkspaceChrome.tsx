@@ -29,12 +29,36 @@ export const workspaceLinks: Record<WorkspaceRole, WorkspaceLink[]> = {
     { path: "/landlord/reports", label: "Reports" },
   ],
   tenant: [
-    { path: "/tenant", label: "Dashboard" },
+    { path: "/tenant", label: "Dashboard", view: "overview" },
+    {
+      path: "/tenant?view=activity",
+      label: "My rental activity",
+      view: "activity",
+    },
+    {
+      path: "/tenant?view=saved",
+      label: "Saved accommodation",
+      view: "saved",
+    },
+    {
+      path: "/tenant?view=notifications",
+      label: "Notifications",
+      view: "notifications",
+    },
+    {
+      path: "/tenant?view=profile",
+      label: "Rental profile",
+      view: "profile",
+    },
+    {
+      path: "/tenant?view=future",
+      label: "Future interests",
+      view: "future",
+    },
     { path: "/tenant/leads", label: "Enquiry progress" },
     { path: "/conversations", label: "Messages" },
     { path: "/tenant/reports", label: "Reports" },
     { path: "/tenant/trust", label: "Verification" },
-    { path: "/tenant?view=profile", label: "Rental profile" },
     { path: "/support", label: "Support" },
   ],
   admin: [
@@ -62,7 +86,7 @@ export function WorkspaceSidebar({
   onNavigate,
   onSignOut,
 }: NavigationProps & {
-  role: "landlord" | "admin";
+  role: WorkspaceRole;
   currentPath: string;
   activeView?: string;
   onDashboardView?: (view: string) => void;
@@ -138,46 +162,6 @@ export function WorkspaceSidebar({
   );
 }
 
-export function TenantWorkspaceHeader({
-  profile,
-  onNavigate,
-  onSignOut,
-  currentPath,
-}: NavigationProps & { currentPath: string }) {
-  return (
-    <header className="tenant-topbar workspace-tenant-header">
-      <AppLink className="tenant-brand" href="/tenant" onNavigate={onNavigate}>
-        <span aria-hidden="true" className="tenant-brand-mark">
-          R
-        </span>
-        <span>Room Rentals</span>
-      </AppLink>
-      <nav aria-label="tenant navigation" className="tenant-nav">
-        {workspaceLinks.tenant.map((link) => (
-          <AppLink
-            key={link.path}
-            className="tenant-nav-link"
-            href={link.path}
-            onNavigate={onNavigate}
-            aria-current={currentPath === link.path ? "page" : undefined}
-          >
-            {link.label}
-          </AppLink>
-        ))}
-        <AppLink className="tenant-nav-link" href="/" onNavigate={onNavigate}>
-          Browse rooms
-        </AppLink>
-        <button className="tenant-signout" type="button" onClick={onSignOut}>
-          Sign out
-        </button>
-      </nav>
-      <span className="workspace-current-account">
-        {profile.full_name} · Tenant
-      </span>
-    </header>
-  );
-}
-
 export function WorkspaceShell({
   role,
   currentPath,
@@ -194,33 +178,34 @@ export function WorkspaceShell({
 }) {
   const content = (
     <>
-      {showHeader && <header className="role-workspace-header">
-        <p className="eyebrow">{role} workspace</p>
-        <h1>{title}</h1>
-        <p>{navigation.profile.full_name}</p>
-      </header>}
+      {showHeader && (
+        <header className="role-workspace-header">
+          <p className="eyebrow">{role} workspace</p>
+          <h1>{title}</h1>
+          <p>{navigation.profile.full_name}</p>
+        </header>
+      )}
       {children}
     </>
   );
-  if (role === "tenant")
-    return (
-      <main className="page-shell tenant-page role-workspace-page">
-        <div className="tenant-dashboard">
-          <TenantWorkspaceHeader {...navigation} currentPath={currentPath} />
-          {content}
-        </div>
-      </main>
-    );
+  const tenant = role === "tenant";
+  const pageClass =
+    role === "admin"
+      ? "admin-dashboard"
+      : tenant
+        ? "page-shell tenant-page tenant-workspace-page"
+        : "page-shell landlord-page";
+  const contentClass =
+    role === "admin"
+      ? "admin-dashboard-main"
+      : tenant
+        ? "tenant-workspace-content"
+        : "landlord-dashboard";
+
   return (
-    <main
-      className={`${role === "admin" ? "admin-dashboard" : "page-shell landlord-page"} role-workspace-page`}
-    >
+    <main className={`${pageClass} role-workspace-page`}>
       <WorkspaceSidebar {...navigation} role={role} currentPath={currentPath} />
-      <div
-        className={`${role === "admin" ? "admin-dashboard-main" : "landlord-dashboard"} role-workspace-content`}
-      >
-        {content}
-      </div>
+      <div className={`${contentClass} role-workspace-content`}>{content}</div>
     </main>
   );
 }

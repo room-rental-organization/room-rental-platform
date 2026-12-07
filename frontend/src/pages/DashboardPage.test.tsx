@@ -33,6 +33,10 @@ describe("tenant dashboard", () => {
     expect(markup).toContain("Saved accommodation");
     expect(markup).toContain("Recent updates");
     expect(markup).toContain("View notification history");
+    expect(markup).toContain('aria-label="tenant workspace navigation"');
+    expect(markup).toContain("Rental profile</button>");
+    expect(markup).toContain('href="/tenant/leads"');
+    expect(markup).not.toContain('class="workspace-tabs"');
     expect(markup).not.toContain("Total enquiries");
     expect(markup).not.toContain("Awaiting reply");
   });

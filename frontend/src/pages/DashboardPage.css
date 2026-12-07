@@ -5,6 +5,23 @@
   padding: 24px clamp(18px, 5vw, 64px) 36px;
 }
 
+.tenant-page.tenant-workspace-page {
+  align-items: stretch;
+  background: #f5f8f6;
+  justify-content: flex-start;
+  min-height: 100vh;
+  padding: 0;
+  width: 100%;
+}
+
+.tenant-page.tenant-workspace-page .tenant-workspace-content {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  max-width: none;
+  padding: 28px clamp(22px, 3.2vw, 48px) 30px;
+}
+
 .tenant-dashboard {
   margin: 0 auto;
   max-width: 1160px;
@@ -399,6 +416,45 @@
 .tenant-request-content {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.tenant-request-links {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.tenant-request-links .tenant-message-link,
+.tenant-request-links .tenant-review-button {
+  align-items: center;
+  background: #f6faf7;
+  border: 1px solid #dce8df;
+  border-radius: 999px;
+  color: #176b55;
+  display: inline-flex;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 12px;
+  text-decoration: none;
+}
+
+.tenant-request-links .tenant-message-link:hover,
+.tenant-request-links .tenant-review-button:hover:not(:disabled) {
+  background: #eaf4ec;
+  border-color: #b8d3c0;
+  color: #105a47;
+  text-decoration: none;
+}
+
+.tenant-request-links .tenant-message-link:focus-visible,
+.tenant-request-links .tenant-review-button:focus-visible {
+  outline: 3px solid #85b79d;
+  outline-offset: 3px;
 }
 
 .tenant-request-main {
@@ -859,9 +915,23 @@
   }
 }
 
+@media (max-width: 800px) {
+  .tenant-page.tenant-workspace-page {
+    flex-direction: column;
+  }
+}
+
 @media (max-width: 540px) {
   .tenant-page {
     padding: 18px 14px 28px;
+  }
+
+  .tenant-page.tenant-workspace-page {
+    padding: 0;
+  }
+
+  .tenant-page.tenant-workspace-page .tenant-workspace-content {
+    padding: 20px 14px 24px;
   }
 
   .tenant-topbar {

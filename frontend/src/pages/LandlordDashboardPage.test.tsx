@@ -2,9 +2,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import LandlordDashboardPage from "./LandlordDashboardPage";
+import LandlordDashboardPage, {
+  LandlordConversationLink,
+} from "./LandlordDashboardPage";
 
 describe("landlord dashboard overview", () => {
+  it("renders one conversation action for a landlord enquiry", () => {
+    const onNavigate = vi.fn();
+    const markup = renderToStaticMarkup(
+      <LandlordConversationLink
+        conversationId={8}
+        onNavigate={onNavigate}
+      />,
+    );
+
+    expect(markup).toContain("Open conversation");
+    expect(markup).toContain("/conversations?conversation_id=8");
+    expect(markup).not.toContain("/conversations?request=");
+  });
+
   it("prioritizes vacancy workflows and uses existing account and lead actions", () => {
     const markup = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>

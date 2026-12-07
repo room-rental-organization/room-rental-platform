@@ -59,6 +59,24 @@ type LandlordDashboardPageProps = {
   onSignOut: () => void;
 };
 
+export function LandlordConversationLink({
+  conversationId,
+  onNavigate,
+}: {
+  conversationId: number;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <AppLink
+      className="landlord-request-conversation-link"
+      href={`/conversations?conversation_id=${conversationId}`}
+      onNavigate={onNavigate}
+    >
+      Open conversation
+    </AppLink>
+  );
+}
+
 type ListingFormFields = {
   areaName: string;
   title: string;
@@ -1758,7 +1776,6 @@ export default function LandlordDashboardPage({
                         {enquiryStatusLabels[contactRequest.status]}
                       </span>
                     </div>
-                    <AppLink href={`/conversations?request=${contactRequest.request_id}`} onNavigate={onNavigate}>Open messages</AppLink>
                     {contactRequest.status === "pending" && (
                       <div className="landlord-listing-actions">
                         <button
@@ -1794,13 +1811,10 @@ export default function LandlordDashboardPage({
                     )}
                     {contactRequest.conversation_id !== null &&
                       contactRequest.conversation_id !== undefined && (
-                        <AppLink
-                          className="landlord-request-conversation-link"
-                          href={`/conversations?conversation_id=${contactRequest.conversation_id}`}
+                        <LandlordConversationLink
+                          conversationId={contactRequest.conversation_id}
                           onNavigate={onNavigate}
-                        >
-                          Open conversation
-                        </AppLink>
+                        />
                       )}
                   </li>
                 ))}

@@ -17,7 +17,7 @@ import {
   type UserProfile,
 } from "../api";
 import AppLink from "../components/AppLink";
-import { TenantWorkspaceHeader } from "../components/WorkspaceChrome";
+import { WorkspaceSidebar } from "../components/WorkspaceChrome";
 import { enquiryStatusLabels } from "../features/rentals/workflow";
 import TenantFutureRentalOpportunitiesPanel from "../components/TenantFutureRentalOpportunitiesPanel";
 import TenantLeadsPanel from "../components/TenantLeadsPanel";
@@ -354,6 +354,13 @@ export default function DashboardPage({
     setActiveView("activity");
   }
 
+  function openTenantWorkspaceView(nextView: string): void {
+    setActiveView(nextView);
+    onNavigate(
+      nextView === "overview" ? "/tenant" : `/tenant?view=${nextView}`,
+    );
+  }
+
   async function handleCancelContactRequest(
     requestId: number,
   ): Promise<void> {
@@ -488,9 +495,20 @@ export default function DashboardPage({
       activeView === "saved" ? savedListings : savedListings.slice(0, 3);
 
     return (
-      <main className="page-shell tenant-page">
-        <div className="tenant-dashboard" data-view={activeView}>
-          <TenantWorkspaceHeader profile={profile} onNavigate={onNavigate} onSignOut={onSignOut} currentPath="/tenant" />
+      <main className="page-shell tenant-page tenant-workspace-page">
+        <WorkspaceSidebar
+          role="tenant"
+          currentPath="/tenant"
+          activeView={activeView}
+          onDashboardView={openTenantWorkspaceView}
+          profile={profile}
+          onNavigate={onNavigate}
+          onSignOut={onSignOut}
+        />
+        <div
+          className="tenant-dashboard tenant-workspace-content"
+          data-view={activeView}
+        >
 
           <section aria-labelledby="dashboard-heading" className="tenant-hero">
             <div className="tenant-hero-copy">
@@ -522,28 +540,6 @@ export default function DashboardPage({
             </div>
           </section>
 
-          <nav className="workspace-tabs" aria-label="Tenant workspace">
-            {[
-              ["overview", "Overview"],
-              ["activity", "My rental activity"],
-              ["saved", "Saved accommodation"],
-              ["notifications", "Notifications"],
-              ["profile", "Rental profile"],
-              ["future", "Future interests"],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-current={activeView === value ? "page" : undefined}
-                onClick={() => {
-                  setActiveView(value);
-                  onNavigate(value === "overview" ? "/tenant" : `/tenant?view=${value}`);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
           <div className="tenant-content-grid">
             <div className="tenant-main-column">
               {activeView === "overview" && (
@@ -773,7 +769,34 @@ export default function DashboardPage({
                                 </div>
                               </div>
 
-                              <AppLink href={`/conversations?request=${contactRequest.request_id}`} onNavigate={onNavigate}>Open messages</AppLink>
+                              <div className="tenant-request-links">
+                                <AppLink
+                                  className="tenant-message-link"
+                                  href={`/conversations?request=${contactRequest.request_id}`}
+                                  onNavigate={onNavigate}
+                                >
+                                  Open messages
+                                </AppLink>
+                                {canWriteReview &&
+                                  review === undefined &&
+                                  reviewContactRequestId !==
+                                    contactRequest.request_id && (
+                                    <button
+                                      className="tenant-review-button"
+                                      disabled={isSubmittingReview}
+                                      onClick={() => {
+                                        setReviewActionError(null);
+                                        setReviewActionNotice(null);
+                                        setReviewContactRequestId(
+                                          contactRequest.request_id,
+                                        );
+                                      }}
+                                      type="button"
+                                    >
+                                      Write a review
+                                    </button>
+                                  )}
+                              </div>
                               {contactRequest.status === "approved" &&
                                 isLoadingReviews && (
                                   <p
@@ -802,25 +825,6 @@ export default function DashboardPage({
                                   )}
                                 </div>
                               )}
-                              {canWriteReview &&
-                                review === undefined &&
-                                reviewContactRequestId !==
-                                  contactRequest.request_id && (
-                                  <button
-                                    className="tenant-review-button"
-                                    disabled={isSubmittingReview}
-                                    onClick={() => {
-                                      setReviewActionError(null);
-                                      setReviewActionNotice(null);
-                                      setReviewContactRequestId(
-                                        contactRequest.request_id,
-                                      );
-                                    }}
-                                    type="button"
-                                  >
-                                    Write a review
-                                  </button>
-                                )}
                               {canWriteReview &&
                                 review === undefined &&
                                 reviewContactRequestId ===
