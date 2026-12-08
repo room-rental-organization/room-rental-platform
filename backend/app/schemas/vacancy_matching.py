@@ -60,6 +60,7 @@ class VacancyMatchPage(BaseModel):
 
 class TenantVacancyMatch(BaseModel):
     match_exposure_id: int
+    match_review: str | None = None
     vacancy_id: int
     listing_id: int
     room_title: str

@@ -392,6 +392,9 @@ class RentalInterestNotificationServiceTests(unittest.TestCase):
         )
         notification = SimpleNamespace(
             vacancy_id=20,
+            listing_id=12,
+            event_key="fixture-match",
+            created_at=datetime(2026, 12, 2),
             tenant_profile_id=5,
             recipient_user_id=9,
         )
@@ -417,6 +420,19 @@ class RentalInterestNotificationServiceTests(unittest.TestCase):
             offset=0,
             tenant_id=6,
         )
+
+    def test_match_is_rechecked_after_claim_before_provider_submission(self) -> None:
+        notification = self.make_notification()
+        notification.event_type = "vacancy_match"
+        self.service._notifications.get_next_pending_whatsapp.side_effect = [notification, None]
+        self.db.get.return_value = Mock()
+        self.service._is_enabled_for_notification = Mock(side_effect=[True, False])
+
+        self.assertEqual(self.service.deliver_pending_whatsapp(), 0)
+        self.provider.send_template.assert_not_called()
+        self.assertEqual(notification.whatsapp_delivery_status, "skipped")
+        self.assertEqual(notification.status, "cancelled")
+        self.assertFalse(notification.in_app_visible)
 
     def test_disabled_saved_search_whatsapp_preference_skips_queued_alert(
         self,

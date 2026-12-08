@@ -234,6 +234,7 @@ def get_vacancy_match_whatsapp_preference(
 @router.put(
     "/users/me/notification-preferences/vacancy-match/whatsapp",
     response_model=NotificationPreferenceResponse,
+    operation_id="update_vacancy_match_whatsapp_channel_preference",
 )
 @router.put(
     "/users/me/notification-preferences/vacancy-match-whatsapp",

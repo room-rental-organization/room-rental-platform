@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -182,7 +182,7 @@ class ReportingEndpointTests(unittest.TestCase):
         response = self.client.post("/api/v1/admin/reports/5/assign")
 
         self.assertEqual(response.status_code, 200)
-        self.service.assign_to_self.assert_called_once_with(5, 4)
+        self.service.assign_to_self.assert_called_once_with(5, 4, revalidate_admin=ANY)
 
     def test_any_admin_can_resolve_report_with_note(self) -> None:
         self.service.resolve_report.return_value = self.report_payload(
@@ -199,6 +199,7 @@ class ReportingEndpointTests(unittest.TestCase):
             5,
             4,
             "Reviewed and addressed.",
+            revalidate_admin=ANY,
         )
 
     def test_admin_can_dismiss_report(self) -> None:
@@ -216,6 +217,7 @@ class ReportingEndpointTests(unittest.TestCase):
             5,
             4,
             "The report did not violate platform policy.",
+            revalidate_admin=ANY,
         )
 
     def test_suspicious_payment_request_is_a_supported_report_reason(self) -> None:

@@ -39,6 +39,11 @@ class ReportServiceTests(unittest.TestCase):
         self.service._listings = self.listings
         self.service._users = self.users
         self.service._public_listings = self.public_listings
+        self.revalidate_admin = Mock()
+        self.reports.get_rental_association.return_value = (None, None)
+        guard = patch("app.services.report_service.lock_listing_workflow")
+        self.lock_listing_workflow = guard.start()
+        self.addCleanup(guard.stop)
         self.reports.has_recent_duplicate.return_value = False
         self.reports.count_submissions_since.return_value = 0
         actor_role_patch = patch(
@@ -292,7 +297,7 @@ class ReportServiceTests(unittest.TestCase):
         report = self.make_report()
         self.reports.get_by_id.return_value = report
 
-        result = self.service.assign_to_self(5, 11)
+        result = self.service.assign_to_self(5, 11, revalidate_admin=self.revalidate_admin)
 
         self.assertEqual(result.status, "under_review")
         self.assertEqual(result.admin_id, 11)
@@ -311,7 +316,7 @@ class ReportServiceTests(unittest.TestCase):
         )
 
         with self.assertRaises(ReportStateError):
-            self.service.assign_to_self(5, 12)
+            self.service.assign_to_self(5, 12, revalidate_admin=self.revalidate_admin)
 
         self.reports.add_history.assert_not_called()
         self.db.commit.assert_not_called()
@@ -320,7 +325,7 @@ class ReportServiceTests(unittest.TestCase):
         report = self.make_report(status="under_review", admin_id=11)
         self.reports.get_by_id.return_value = report
 
-        result = self.service.resolve_report(5, 12, "Investigated")
+        result = self.service.resolve_report(5, 12, "Investigated", revalidate_admin=self.revalidate_admin)
 
         self.assertEqual(result.status, "resolved")
         self.assertEqual(result.admin_id, 11)
@@ -350,8 +355,9 @@ class ReportServiceTests(unittest.TestCase):
         )
         self.reports.get_by_id.return_value = report
         self.leads.get_for_admin.return_value = lead
+        self.reports.get_rental_association.return_value = (22, 12)
 
-        result = self.service.resolve_report(5, 12, "Reviewed the record.")
+        result = self.service.resolve_report(5, 12, "Reviewed the record.", revalidate_admin=self.revalidate_admin)
 
         self.assertEqual(result.status, "resolved")
         self.assertEqual(lead.stage, "INTERESTED")
@@ -383,11 +389,13 @@ class ReportServiceTests(unittest.TestCase):
         )
         self.reports.get_by_id.return_value = report
         self.leads.get_for_admin.return_value = lead
+        self.reports.get_rental_association.return_value = (22, 12)
 
         result = self.service.dismiss_report(
             5,
             12,
             "Investigation found the original record was accurate.",
+            revalidate_admin=self.revalidate_admin,
         )
 
         self.assertEqual(result.status, "dismissed")
@@ -444,7 +452,7 @@ class ReportServiceTests(unittest.TestCase):
         self.reports.get_by_id.return_value = self.make_report(status="open")
 
         with self.assertRaises(ReportStateError):
-            self.service.dismiss_report(5, 12)
+            self.service.dismiss_report(5, 12, revalidate_admin=self.revalidate_admin)
 
         self.reports.add_history.assert_not_called()
         self.db.commit.assert_not_called()
@@ -457,7 +465,7 @@ class ReportServiceTests(unittest.TestCase):
         )
 
         with self.assertRaises(SQLAlchemyError):
-            self.service.resolve_report(5, 12, "Reviewed the report.")
+            self.service.resolve_report(5, 12, "Reviewed the report.", revalidate_admin=self.revalidate_admin)
 
         self.db.rollback.assert_called_once()
         self.db.commit.assert_not_called()

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
 import {
@@ -10,29 +10,31 @@ import {
   type UserProfile,
 } from "./api";
 import AppLink from "./components/AppLink";
-import AssistantWidget from "./components/AssistantWidget";
-import DashboardPage, { type DashboardRole } from "./pages/DashboardPage";
-import AdminReportsPage from "./pages/AdminReportsPage";
-import AdminLeadDisputesPage from "./pages/AdminLeadDisputesPage";
-import AdminTrustDashboardPage from "./pages/AdminTrustDashboardPage";
-import AdminModerationDashboardPage from "./pages/AdminModerationDashboardPage";
-import AdminOperationsDashboardPage from "./pages/AdminOperationsDashboardPage";
-import AdminMarketplaceAnalyticsPage from "./pages/AdminMarketplaceAnalyticsPage";
-import AdminUsersPage from "./pages/AdminUsersPage";
-import AdminVacanciesPage from "./pages/AdminVacanciesPage";
-import AdminAuditEventsPage from "./pages/AdminAuditEventsPage";
-import AdminSupportCasesPage from "./pages/AdminSupportCasesPage";
-import AdminAbuseIndicatorsPage from "./pages/AdminAbuseIndicatorsPage";
-import AdminNotificationOperationsPanel from "./components/AdminNotificationOperationsPanel";
-import ConversationsPage from "./pages/ConversationsPage";
-import LandlordDashboardPage from "./pages/LandlordDashboardPage";
+import type { DashboardRole } from "./pages/DashboardPage";
 import { advertisedRoomId, draftListingId, matchDuplicateAdvertisement, matchFocusedVacancyPath, matchInventoryPath } from "./pages/inventoryRoutes";
-import LandlordTrustPage from "./pages/LandlordTrustPage";
-import ListingDetailsPage from "./pages/ListingDetailsPage";
-import ListingsPage from "./pages/ListingsPage";
-import TenantReportsPage from "./pages/TenantReportsPage";
-import SupportCasesPage from "./pages/SupportCasesPage";
 import "./App.css";
+
+const AssistantWidget = lazy(() => import("./components/AssistantWidget"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const AdminReportsPage = lazy(() => import("./pages/AdminReportsPage"));
+const AdminLeadDisputesPage = lazy(() => import("./pages/AdminLeadDisputesPage"));
+const AdminTrustDashboardPage = lazy(() => import("./pages/AdminTrustDashboardPage"));
+const AdminModerationDashboardPage = lazy(() => import("./pages/AdminModerationDashboardPage"));
+const AdminOperationsDashboardPage = lazy(() => import("./pages/AdminOperationsDashboardPage"));
+const AdminMarketplaceAnalyticsPage = lazy(() => import("./pages/AdminMarketplaceAnalyticsPage"));
+const AdminUsersPage = lazy(() => import("./pages/AdminUsersPage"));
+const AdminVacanciesPage = lazy(() => import("./pages/AdminVacanciesPage"));
+const AdminAuditEventsPage = lazy(() => import("./pages/AdminAuditEventsPage"));
+const AdminSupportCasesPage = lazy(() => import("./pages/AdminSupportCasesPage"));
+const AdminAbuseIndicatorsPage = lazy(() => import("./pages/AdminAbuseIndicatorsPage"));
+const AdminNotificationOperationsPanel = lazy(() => import("./components/AdminNotificationOperationsPanel"));
+const ConversationsPage = lazy(() => import("./pages/ConversationsPage"));
+const LandlordDashboardPage = lazy(() => import("./pages/LandlordDashboardPage"));
+const LandlordTrustPage = lazy(() => import("./pages/LandlordTrustPage"));
+const ListingDetailsPage = lazy(() => import("./pages/ListingDetailsPage"));
+const ListingsPage = lazy(() => import("./pages/ListingsPage"));
+const TenantReportsPage = lazy(() => import("./pages/TenantReportsPage"));
+const SupportCasesPage = lazy(() => import("./pages/SupportCasesPage"));
 
 type AuthMode = "login" | "register";
 type RegistrationRole = "tenant" | "landlord";
@@ -91,7 +93,8 @@ function isLandlordInventoryDestination(path: string): boolean {
 }
 
 function App() {
-  const [pathname, setPathname] = useState(window.location.pathname);
+  const [location, setLocation] = useState(window.location.href);
+  const { pathname, search, hash } = new URL(location);
   const [mode, setMode] = useState<AuthMode>(
     window.location.pathname === "/register" ? "register" : "login",
   );
@@ -109,6 +112,7 @@ function App() {
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
@@ -182,12 +186,16 @@ function App() {
 
   useEffect(() => {
     function syncPathname() {
-      setPathname(window.location.pathname);
+      setLocation(window.location.href);
       setMode(window.location.pathname === "/register" ? "register" : "login");
     }
 
     window.addEventListener("popstate", syncPathname);
-    return () => window.removeEventListener("popstate", syncPathname);
+    window.addEventListener("hashchange", syncPathname);
+    return () => {
+      window.removeEventListener("popstate", syncPathname);
+      window.removeEventListener("hashchange", syncPathname);
+    };
   }, []);
 
   function navigate(path: string) {
@@ -197,7 +205,7 @@ function App() {
       return;
     }
     window.history.pushState(null, "", destination.href);
-    setPathname(destination.pathname);
+    setLocation(destination.href);
     setMode(destination.pathname === "/register" ? "register" : "login");
     window.scrollTo({ top: 0 });
   }
@@ -218,12 +226,14 @@ function App() {
     return (
       <>
         {page}
-        <AssistantWidget
-          accessToken={accessToken}
-          key={profile.user_id}
-          onNavigate={navigate}
-          role={role}
-        />
+        <Suspense fallback={null}>
+          <AssistantWidget
+            accessToken={accessToken}
+            key={profile.user_id + ":" + accessToken}
+            onNavigate={navigate}
+            role={role}
+          />
+        </Suspense>
       </>
     );
   }
@@ -234,6 +244,8 @@ function App() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitInFlight.current) return;
+    submitInFlight.current = true;
     setErrorMessage(null);
     setSessionRestoreError(null);
     setSessionNotice(null);
@@ -302,6 +314,7 @@ function App() {
           : "We could not complete your request. Please try again.",
       );
     } finally {
+      submitInFlight.current = false;
       setIsSubmitting(false);
     }
   }
@@ -338,9 +351,7 @@ function App() {
   const listingMatch = pathname.match(/^\/listings\/(\d+)\/?$/);
   if (listingMatch !== null) {
     const listingId = Number(listingMatch[1]);
-    const rawExposureId = new URLSearchParams(
-      window.location.search,
-    ).get("match_exposure_id");
+    const rawExposureId = new URLSearchParams(search).get("match_exposure_id");
     const parsedExposureId =
       rawExposureId !== null && /^\d+$/.test(rawExposureId)
         ? Number(rawExposureId)
@@ -348,6 +359,7 @@ function App() {
     if (Number.isSafeInteger(listingId) && listingId > 0) {
       return renderWithAssistant(
         <ListingDetailsPage
+          key={listingId + ":" + (accessToken ?? "anonymous")}
           accessToken={
             profile?.roles.includes("tenant") === true ? accessToken : null
           }
@@ -363,6 +375,7 @@ function App() {
               : null
           }
           onNavigate={navigate}
+          matchReview={new URLSearchParams(hash.slice(1)).get("match-review")}
           onReportListing={
             profile !== null &&
             accessToken !== null &&
@@ -714,10 +727,10 @@ function App() {
     }
 
     const initialView = focusedVacancy !== null ? "vacancies" : selectedDraftId !== null ? "listings"
-      : inventoryView === null ? landlordSection(pathname, window.location.hash) : "overview";
+      : inventoryView === null ? landlordSection(pathname, hash) : "overview";
     return renderWithAssistant(
       <LandlordDashboardPage
-        key={profile.user_id + ":" + accessToken + ":" + (inventoryView === null ? pathname : "inventory")}
+        key={profile.user_id + ":" + accessToken + ":" + (inventoryView === null ? pathname + ":" + hash : "inventory")}
         accessToken={accessToken}
         advertiseRoomId={selectedAdvertRoomId ?? undefined}
         duplicateAdvertisement={duplicateAdvertisement ?? undefined}
@@ -754,6 +767,7 @@ function App() {
 
       return renderWithAssistant(
         <DashboardPage
+          key={accessToken + ":" + search}
           accessToken={accessToken}
           onNavigate={navigate}
           onOpenReports={() => navigate("/tenant/reports")}

@@ -32,6 +32,10 @@ from app.schemas.rental_interest_notification import (
     NotificationPreferenceResponse,
     NotificationPreferenceUpdateRequest,
 )
+from app.services.matching_alert_state import (
+    MATCH_NOTIFICATION_TYPES, match_notification_source, match_notification_source_time,
+    vacancy_alert_is_superseded, vacancy_notification_revision,
+)
 from app.services.notification_preference_service import (
     DEFAULT_PREFERENCES,
     NotificationPreferenceConsentError,
@@ -385,9 +389,8 @@ class NotificationService:
                 )
                 notification.whatsapp_delivery_status = "pending"
                 notification.whatsapp_started_at = None
-                notification.status = (
-                    "sent" if notification.in_app_visible else "pending"
-                )
+                if notification.event_type not in MATCH_NOTIFICATION_TYPES:
+                    notification.status = "sent" if notification.in_app_visible else "pending"
                 notification.processing_at = None
                 self._commit()
                 continue
@@ -399,9 +402,10 @@ class NotificationService:
                 notification.whatsapp_delivery_status = "skipped"
                 notification.whatsapp_next_attempt_at = None
                 notification.last_error = None
-                notification.status = (
-                    "sent" if notification.in_app_visible else "cancelled"
-                )
+                if notification.event_type in MATCH_NOTIFICATION_TYPES:
+                    self._skip_unavailable_match(notification)
+                else:
+                    notification.status = "sent" if notification.in_app_visible else "cancelled"
                 self._commit()
                 metrics.skipped += 1
                 continue
@@ -419,6 +423,19 @@ class NotificationService:
             )
             self._db.add(attempt)
             self._commit()
+
+            if notification.event_type in MATCH_NOTIFICATION_TYPES:
+                self._db.expire_all()
+                contact = self._db.get(WhatsAppContact, notification.recipient_user_id)
+                if not self._is_enabled_for_notification(contact, notification):
+                    self._skip_unavailable_match(notification)
+                    notification.last_error = "Match became unavailable before delivery."
+                    attempt.outcome = "failed"
+                    attempt.provider_status = "failed"
+                    attempt.error_details = notification.last_error
+                    self._commit()
+                    metrics.skipped += 1
+                    continue
 
             try:
                 assert contact is not None
@@ -508,6 +525,15 @@ class NotificationService:
             metrics.sent += 1
         return metrics.sent
 
+    @staticmethod
+    def _skip_unavailable_match(notification: RentalInterestNotification) -> None:
+        notification.whatsapp_delivery_status = "skipped"
+        notification.whatsapp_next_attempt_at = None
+        notification.processing_at = None
+        if notification.status != "sent":
+            notification.in_app_visible = False
+            notification.status = "cancelled"
+
     def _activate_due_in_app(self) -> None:
         now = self._now()
         notifications = self._notifications.list_due_in_app(now)
@@ -565,6 +591,8 @@ class NotificationService:
                             notification.created_at,
                         )
                     )
+                if enabled and notification.event_type in MATCH_NOTIFICATION_TYPES:
+                    enabled = self._tenant_still_matches(notification)
                 if not enabled:
                     notification.in_app_visible = False
                     notification.status = (
@@ -716,9 +744,12 @@ class NotificationService:
             or notification.tenant_profile_id is None
         ):
             return False
+        source = match_notification_source(self._db, notification.event_key)
+        source_at = match_notification_source_time(self._db, source, notification.created_at)
         profile = self._db.get(
             TenantRentalProfile,
             notification.tenant_profile_id,
+            populate_existing=True,
         )
         if (
             profile is None
@@ -726,20 +757,25 @@ class NotificationService:
             != TenantRentalProfileService.ACTIVE_STATUS
             or profile.consent_version
             != TenantRentalProfileService.CURRENT_CONSENT_VERSION
-            or profile.consented_at is None
+            or not self._is_at_or_before(profile.consented_at, source_at)
+            or (source is not None and not self._is_at_or_before(profile.updated_at, source_at))
         ):
             return False
-        vacancy = self._db.get(Vacancy, notification.vacancy_id)
+        vacancy = self._db.get(Vacancy, notification.vacancy_id, populate_existing=True)
         if (
             vacancy is None
+            or vacancy.listing_id != notification.listing_id
             or vacancy.status != "open"
+            or vacancy_alert_is_superseded(
+                self._db, vacancy.vacancy_id, vacancy_notification_revision(notification.event_key),
+            )
             or (
                 vacancy.expires_at is not None
                 and vacancy.expires_at <= self._now()
             )
         ):
             return False
-        listing = self._db.get(Listing, vacancy.listing_id)
+        listing = self._db.get(Listing, vacancy.listing_id, populate_existing=True)
         if (
             listing is None
             or listing.status != "active"

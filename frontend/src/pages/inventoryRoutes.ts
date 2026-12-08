@@ -9,7 +9,7 @@ export type RegistrationView =
 export type InventoryView =
   | RegistrationView
   | { kind: "portfolio" | "review" | "missing" }
-  | { kind: "property" | "bulk-rooms" | "bulk-advertisements"; propertyId: number }
+  | { kind: "property" | "bulk-rooms" | "bulk-advertisements" | "bulk-vacancies"; propertyId: number }
   | { kind: "duplicate-target"; sourceId: number };
 
 export function isRegistrationView(view: InventoryView): view is RegistrationView {
@@ -43,6 +43,7 @@ export function matchInventoryPath(path: string): InventoryView | null {
     if (second === "rooms" && third === "similar") return { kind: "room-new", propertyId, similar: true };
     if (second === "rooms" && third === "bulk") return { kind: "bulk-rooms", propertyId };
     if (second === "advertisements" && third === "prepare") return { kind: "bulk-advertisements", propertyId };
+    if (second === "vacancies" && third === "prepare") return { kind: "bulk-vacancies", propertyId };
   }
   if (first === "rooms" && second !== undefined) {
     const roomId = positiveId(second);
@@ -87,6 +88,10 @@ export function bulkRoomRegistrationPath(propertyId: number) {
 
 export function bulkAdvertisementsPath(propertyId: number) {
   return propertyPath(propertyId) + "/advertisements/prepare";
+}
+
+export function bulkVacanciesPath(propertyId: number) {
+  return propertyPath(propertyId) + "/vacancies/prepare";
 }
 
 export function inventoryRoomPath(roomId: number) {

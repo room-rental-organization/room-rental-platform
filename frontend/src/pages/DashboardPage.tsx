@@ -317,6 +317,12 @@ export default function DashboardPage({
     };
   }, [accessToken, activeView, rentalStatusReloadKey, role]);
 
+  useEffect(() => {
+    if (activeView !== "overview" || !rentalProfile || !readyToMoveStatus
+      || new URLSearchParams(window.location.search).get("view") !== "matches") return;
+    document.getElementById("tenant-vacancy-matches-heading")?.focus();
+  }, [activeView, rentalProfile, readyToMoveStatus]);
+
   function openNotificationEnquiry(requestId: number): void {
     setActiveView("activity");
     window.requestAnimationFrame(() => {

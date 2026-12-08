@@ -105,24 +105,8 @@ class VacancyService:
                 "The room already has an active vacancy.",
             )
 
-        vacancy = Vacancy(
-            listing_id=listing_id,
-            availability_date=changes.availability_date,
-            monthly_rent=changes.monthly_rent,
-            status=self.UPCOMING,
-            expires_at=changes.expires_at,
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
-        )
         try:
-            self._vacancies.add(vacancy)
-            self._record_event(
-                vacancy,
-                event_type="created",
-                previous_status=None,
-                new_status=self.UPCOMING,
-                actor_user_id=actor_user_id,
-            )
+            vacancy = self._stage_upcoming(listing, actor_user_id, changes)
             self._commit()
         except IntegrityError as exc:
             self._db.rollback()
@@ -135,6 +119,37 @@ class VacancyService:
             self._db.rollback()
             raise
         return VacancyResponse.model_validate(vacancy)
+
+    def _stage_upcoming(
+        self,
+        listing: Listing,
+        actor_user_id: int,
+        changes: VacancyCreateRequest,
+        *,
+        caller_owns_rollback: bool = False,
+        actor_role: str | None = None,
+    ) -> Vacancy:
+        """Stage a vacancy and its creation records for an already validated listing."""
+        vacancy = Vacancy(
+            listing_id=listing.listing_id,
+            availability_date=changes.availability_date,
+            monthly_rent=changes.monthly_rent,
+            status=self.UPCOMING,
+            expires_at=changes.expires_at,
+            created_at=datetime.now(),
+            updated_at=datetime.now(),
+        )
+        self._vacancies.add(vacancy)
+        self._record_event(
+            vacancy,
+            event_type="created",
+            previous_status=None,
+            new_status=self.UPCOMING,
+            actor_user_id=actor_user_id,
+            caller_owns_rollback=caller_owns_rollback,
+            audit_actor_role=actor_role,
+        )
+        return vacancy
 
     def list_for_landlord(self, landlord_id: int) -> list[VacancyResponse]:
         return [
@@ -858,6 +873,8 @@ class VacancyService:
         actor_type: str = "user",
         event_metadata: dict[str, object] | None = None,
         occurred_at: datetime | None = None,
+        caller_owns_rollback: bool = False,
+        audit_actor_role: str | None = None,
     ) -> None:
         event = VacancyLifecycleEvent(
             vacancy_id=vacancy.vacancy_id,
@@ -882,7 +899,7 @@ class VacancyService:
                 and all(isinstance(field, str) for field in changed_fields)
                 else None
             )
-            actor_role = (
+            actor_role = audit_actor_role or (
                 "system"
                 if actor_user_id is None
                 else actor_role_for_user(self._db, actor_user_id)
@@ -911,5 +928,6 @@ class VacancyService:
                     event,
                 )
         except SQLAlchemyError:
-            self._db.rollback()
+            if not caller_owns_rollback:
+                self._db.rollback()
             raise

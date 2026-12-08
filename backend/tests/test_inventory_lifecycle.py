@@ -320,6 +320,7 @@ def test_summaries_count_unique_spaces_and_exclude_unlinked_adverts(api, invento
         "spaces_with_upcoming_vacancies": 1, "spaces_with_paused_vacancies": 1,
         "spaces_with_current_occupancies": 1, "spaces_without_active_vacancy": 3,
         "spaces_requiring_reconciliation": 1,
+        "unmapped_legacy_listings": 1, "invalid_listing_links": 0, "reconciliation_incomplete": True,
     }
     summary = api.get(f"{PROPERTIES}/{property_id}/summary", headers=auth()).json()
     assert summary["total_spaces"] == 5

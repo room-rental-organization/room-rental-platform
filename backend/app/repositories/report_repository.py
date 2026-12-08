@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.lead import Lead
 from app.models.report import Report, ReportHistory
 
 
@@ -72,6 +73,17 @@ class ReportRepository:
         )
         return list(self._db.scalars(statement).all())
 
+    def get_rental_association(self, report_id: int) -> tuple[int | None, int | None] | None:
+        row = self._db.execute(
+            select(Report.lead_id, Lead.listing_id)
+            .outerjoin(Lead, Lead.lead_id == Report.lead_id)
+            .where(Report.report_id == report_id)
+            .execution_options(autoflush=False),
+        ).one_or_none()
+        if row is None:
+            return None
+        return row.lead_id, row.listing_id
+
     def get_by_id(
         self,
         report_id: int,
@@ -80,7 +92,7 @@ class ReportRepository:
     ) -> Report | None:
         statement = select(Report).where(Report.report_id == report_id)
         if for_update:
-            statement = statement.with_for_update()
+            statement = statement.with_for_update(of=Report).execution_options(populate_existing=True)
         return self._db.scalar(statement)
 
     def get_active_lead_dispute(

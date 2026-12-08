@@ -182,7 +182,7 @@ export function TenantVacancyMatchesView({
       <header className="rental-profile-section-heading">
         <div>
           <p className="rental-profile-eyebrow">PERSONALIZED SUGGESTIONS</p>
-          <h2 id="tenant-vacancy-matches-heading">
+          <h2 id="tenant-vacancy-matches-heading" tabIndex={-1}>
             Open vacancies matched to you
           </h2>
         </div>
@@ -377,7 +377,7 @@ export function TenantVacancyMatchesView({
                 </ul>
                 <AppLink
                   className="rental-profile-secondary-button"
-                  href={`/listings/${match.listing_id}?match_exposure_id=${match.match_exposure_id}`}
+                  href={`/listings/${match.listing_id}?match_exposure_id=${match.match_exposure_id}${match.match_review ? "#match-review=" + encodeURIComponent(match.match_review) : ""}`}
                   onNavigate={onNavigate}
                 >
                   View room and vacancy

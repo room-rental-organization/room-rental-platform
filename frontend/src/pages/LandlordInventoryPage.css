@@ -100,6 +100,21 @@
   overflow-wrap: anywhere;
 }
 
+.managed-space-usage {
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.managed-space-usage .inventory-section-heading {
+  margin-bottom: 0;
+}
+
+@media (min-width: 900px) {
+  .managed-space-usage .inventory-metrics[data-layout] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .inventory-metric[data-emphasis="review"] {
   background: #fff8e9;
   border-color: #ead5a7;

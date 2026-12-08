@@ -884,6 +884,7 @@ export interface VacancyMatchPage {
 
 export interface TenantVacancyMatch {
   match_exposure_id: number;
+  match_review?: string | null;
   vacancy_id: number;
   listing_id: number;
   room_title: string;
@@ -1680,6 +1681,7 @@ export function createContactRequest(
   accessToken: string,
   listingId: number,
   matchExposureId?: number | null,
+  matchReview?: string | null,
 ): Promise<ContactRequest> {
   const query = new URLSearchParams();
   if (matchExposureId != null) {
@@ -1694,6 +1696,7 @@ export function createContactRequest(
       method: "POST",
       headers: {
         Authorization: `Bearer ${accessToken}`,
+        ...(matchReview ? { "X-Match-Review": matchReview } : {}),
       },
     },
   );
@@ -2626,6 +2629,11 @@ export function getAmenities(signal?: AbortSignal): Promise<Amenity[]> {
 }
 
 export type InventoryProperty = {
+  space_counts?: {
+    active_managed_spaces: number;
+    spaces_with_open_vacancies: number;
+    spaces_with_current_occupancies: number;
+  };
   property_id: number;
   name: string;
   area_id: number | null;
@@ -2669,7 +2677,49 @@ export type RoomRentalState = {
   >;
 };
 
-export type InventoryRoomRead = InventoryRoom & { rental_state: RoomRentalState };
+export type VacancyPreparation = {
+  rentable_space_id: number;
+  listing_id: number | null;
+  room_version: number;
+  as_of_date: string;
+  eligible: boolean;
+  reasons: string[];
+  publication_gate: boolean;
+  active_vacancy: RoomRentalState["active_vacancy"];
+  current_occupancy: boolean | null;
+  future_occupancy: boolean | null;
+  earliest_availability_date: string | null;
+  legacy_visibility_impact: boolean;
+  reviewed_rental_state: string | null;
+};
+
+export type UpcomingVacancyBatch = {
+  client_request_id: string;
+  confirmed: true;
+  defaults: { availability_date: string; monthly_rent: string };
+  targets: Array<{
+    rentable_space_id: number;
+    listing_id: number;
+    expected_room_version: number;
+    expected_rental_state: string;
+    overrides?: Partial<UpcomingVacancyBatch["defaults"]>;
+  }>;
+};
+
+export type UpcomingVacancyResult = {
+  property_id: number;
+  client_request_id: string;
+  outcome: "created" | "replayed";
+  requested_count: number;
+  created_count: number;
+  replayed_count: number;
+  vacancies: Array<{ rentable_space_id: number; listing_id: number; vacancy_id: number; initial_status: "upcoming" }>;
+};
+
+export type InventoryRoomRead = InventoryRoom & {
+  rental_state: RoomRentalState;
+  vacancy_preparation?: VacancyPreparation;
+};
 
 export type InventorySummary = {
   property_id: number | null;
@@ -2689,9 +2739,15 @@ export type InventorySummary = {
   spaces_requiring_reconciliation: number;
 };
 
+export type InventoryPortfolioSummary = InventorySummary & {
+  unmapped_legacy_listings: number;
+  invalid_listing_links: number;
+  reconciliation_incomplete: boolean;
+};
+
 type InventoryPage<T> = { items: T[]; next_cursor: number | null };
 type InventoryPageOptions = { limit: number; cursor: number | null; archived?: boolean };
-type InventoryRoomOptions = InventoryPageOptions & { propertyId?: number; provisional?: boolean };
+type InventoryRoomOptions = InventoryPageOptions & { propertyId?: number; provisional?: boolean; vacancyPreparation?: boolean };
 
 function inventoryRead(accessToken: string, signal?: AbortSignal): RequestInit {
   return {
@@ -2709,6 +2765,12 @@ function inventoryPageQuery({ limit, cursor, archived }: InventoryPageOptions): 
 }
 
 export function getMyInventorySummary(
+  accessToken: string, propertyId?: undefined, signal?: AbortSignal,
+): Promise<InventoryPortfolioSummary>;
+export function getMyInventorySummary(
+  accessToken: string, propertyId: number, signal?: AbortSignal,
+): Promise<InventorySummary>;
+export function getMyInventorySummary(
   accessToken: string,
   propertyId?: number,
   signal?: AbortSignal,
@@ -2721,11 +2783,13 @@ export function getMyInventorySummary(
 
 export function getMyProperties(
   accessToken: string,
-  options: InventoryPageOptions,
+  { spaceCounts, ...options }: InventoryPageOptions & { spaceCounts?: boolean },
   signal?: AbortSignal,
 ): Promise<InventoryPage<InventoryProperty>> {
+  const query = inventoryPageQuery(options);
+  if (spaceCounts) query.set("space_counts", "true");
   return requestJson<InventoryPage<InventoryProperty>>(
-    `/api/v1/users/me/properties?${inventoryPageQuery(options)}`,
+    `/api/v1/users/me/properties?${query}`,
     inventoryRead(accessToken, signal),
   );
 }
@@ -2877,15 +2941,25 @@ export async function confirmMyInventoryRoom(
 
 export function getMyInventoryRooms(
   accessToken: string,
-  { propertyId, provisional, ...options }: InventoryRoomOptions,
+  { propertyId, provisional, vacancyPreparation, ...options }: InventoryRoomOptions,
   signal?: AbortSignal,
 ): Promise<InventoryPage<InventoryRoomRead>> {
   const query = inventoryPageQuery(options);
   if (propertyId !== undefined) query.set("property_id", String(propertyId));
   if (provisional !== undefined) query.set("provisional", String(provisional));
+  if (vacancyPreparation) query.set("vacancy_preparation", "true");
   return requestJson<InventoryPage<InventoryRoomRead>>(
     `/api/v1/users/me/rentable-spaces?${query}`,
     inventoryRead(accessToken, signal),
+  );
+}
+
+export function createMyUpcomingVacancies(
+  accessToken: string, propertyId: number, payload: UpcomingVacancyBatch, signal: AbortSignal,
+) {
+  return requestJson<UpcomingVacancyResult>(
+    inventoryPropertiesPath + "/" + propertyId + "/vacancies/bulk",
+    { ...inventoryWrite(accessToken, "POST", payload), signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) },
   );
 }
 

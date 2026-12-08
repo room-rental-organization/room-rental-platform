@@ -7,9 +7,9 @@ from app.models.inventory import Property, RentableSpace
 from app.models.listing import Listing
 
 
-def begin_sqlite_inventory_write(db: Session) -> None:
+def begin_sqlite_inventory_write(db: Session, *, required: bool = False) -> None:
     """Reserve a write transaction before reading inventory state on SQLite."""
-    if db.get_bind().dialect.name != "sqlite" or not get_settings().inventory_lifecycle_enabled:
+    if db.get_bind().dialect.name != "sqlite" or not (required or get_settings().inventory_lifecycle_enabled):
         return
     connection = db.connection()
     if not connection.connection.driver_connection.in_transaction:

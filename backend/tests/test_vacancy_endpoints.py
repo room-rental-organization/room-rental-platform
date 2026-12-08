@@ -173,7 +173,9 @@ class VacancyEndpointTests(unittest.TestCase):
             "/api/v1/users/me/vacancies/21/matches",
         )
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "Vacancy not found."})
+        self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_vacancy_matches_require_landlord_role(self) -> None:
         self.app.dependency_overrides.pop(landlord_dependency)

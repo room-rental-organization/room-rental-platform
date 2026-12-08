@@ -52,7 +52,7 @@ import type {
   Listing,
   ListingCreateRequest,
 } from "../types/listing";
-import LandlordInventoryPage, { type InventoryView } from "./LandlordInventoryPage";
+import LandlordInventoryPage, { ManagedSpaceUsage, type InventoryView } from "./LandlordInventoryPage";
 import { duplicateTargetPath, focusedVacancyPath, listingManagementPath, propertyPath, PROPERTIES_PATH } from "./inventoryRoutes";
 import AdvertisementSaveFeedback from "./AdvertisementSaveFeedback";
 import { AdvertisementReadFeedback } from "./AdvertisementTargetPicker";
@@ -1584,6 +1584,11 @@ export default function LandlordDashboardPage({
             onCreateVacancy={(room) => void startQuickVacancy(room)}
             vacancyLoadingId={quickLoadingId}
             rentalRefresh={inventoryRentalRefresh}
+            onBulkVacanciesSaved={() => {
+              setInventoryRentalRefresh((version) => version + 1);
+              setOverviewRefreshVersion((version) => version + 1);
+              setVacancyRefreshVersion((version) => version + 1);
+            }}
             vacancyFeedback={quickFeedback?.propertyId === inventoryPropertyId ? quickFeedback : null}
             view={inventoryView}
           />
@@ -1633,6 +1638,15 @@ export default function LandlordDashboardPage({
             </button>}
           </div>
         </header>
+
+        {activeView === "overview" && (
+          <ManagedSpaceUsage
+            accessToken={accessToken}
+            onNavigate={onNavigate}
+            onSignOut={onInventoryReauthenticate ?? onSignOut}
+            refreshVersion={overviewRefreshVersion}
+          />
+        )}
 
         <section
           hidden={activeView !== "overview"}
@@ -2178,6 +2192,7 @@ export default function LandlordDashboardPage({
             focusVacancyId={notificationVacancyId ?? focusedVacancy?.vacancyId}
             focusedOnly={focusedVacancy !== undefined}
             openFocusedMatches={notificationVacancyId !== null}
+            onViewRegisteredInterest={() => openWorkspace("future")}
             onVacancyChanged={refreshAfterVacancyChange}
             refreshVersion={vacancyRefreshVersion}
           />

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -191,14 +192,21 @@ class ReportService:
         self,
         report_id: int,
         admin_id: int,
+        *,
+        revalidate_admin: Callable[[], None],
     ) -> ReportResponse:
-        report = self._get_report(report_id, for_update=True)
-        if report.status != self.OPEN_STATUS or report.admin_id is not None:
-            raise ReportStateError("Only unassigned open reports can be assigned.")
-        report.admin_id = admin_id
-        report.status = self.UNDER_REVIEW_STATUS
-        report.assigned_at = self._now()
-        self._record_and_commit(report_id, admin_id, "assigned")
+        try:
+            report = self._lock_report_transition(report_id, revalidate_admin)
+            if report.status != self.OPEN_STATUS or report.admin_id is not None:
+                raise ReportStateError("Only unassigned open reports can be assigned.")
+            report.admin_id = admin_id
+            report.status = self.UNDER_REVIEW_STATUS
+            report.assigned_at = self._now()
+            self._record_action(report_id, admin_id, "assigned", None)
+            self._db.commit()
+        except Exception:
+            self._db.rollback()
+            raise
         return ReportResponse.model_validate(report)
 
     def set_priority(
@@ -259,6 +267,8 @@ class ReportService:
         report_id: int,
         admin_id: int,
         note: str | None = None,
+        *,
+        revalidate_admin: Callable[[], None],
     ) -> ReportResponse:
         return self._close_report(
             report_id,
@@ -266,6 +276,7 @@ class ReportService:
             self.RESOLVED_STATUS,
             "resolved",
             note,
+            revalidate_admin,
         )
 
     def dismiss_report(
@@ -273,6 +284,8 @@ class ReportService:
         report_id: int,
         admin_id: int,
         note: str | None = None,
+        *,
+        revalidate_admin: Callable[[], None],
     ) -> ReportResponse:
         return self._close_report(
             report_id,
@@ -280,6 +293,7 @@ class ReportService:
             self.DISMISSED_STATUS,
             "dismissed",
             note,
+            revalidate_admin,
         )
 
     def add_internal_note(
@@ -308,21 +322,22 @@ class ReportService:
         new_status: str,
         action: str,
         note: str | None,
+        revalidate_admin: Callable[[], None],
     ) -> ReportResponse:
-        report = self._get_report(report_id, for_update=True)
-        if report.status != self.UNDER_REVIEW_STATUS:
-            raise ReportStateError(
-                "Only reports under review can be resolved or dismissed.",
-            )
-        normalized_note = note.strip() if note is not None else None
-        if not normalized_note:
-            raise ReportStateError(
-                "A closure reason is required to resolve or dismiss a report.",
-            )
-        report.status = new_status
-        report.closure_reason = normalized_note
-        report.closed_at = self._now()
         try:
+            report = self._lock_report_transition(report_id, revalidate_admin)
+            if report.status != self.UNDER_REVIEW_STATUS:
+                raise ReportStateError(
+                    "Only reports under review can be resolved or dismissed.",
+                )
+            normalized_note = note.strip() if note is not None else None
+            if not normalized_note:
+                raise ReportStateError(
+                    "A closure reason is required to resolve or dismiss a report.",
+                )
+            report.status = new_status
+            report.closure_reason = normalized_note
+            report.closed_at = self._now()
             self._reports.add_history(
                 report_id,
                 admin_id,
@@ -330,10 +345,42 @@ class ReportService:
                 normalized_note,
             )
             self._db.commit()
-        except SQLAlchemyError:
+        except Exception:
             self._db.rollback()
             raise
         return ReportResponse.model_validate(report)
+
+    def _lock_report_transition(
+        self,
+        report_id: int,
+        revalidate_admin: Callable[[], None],
+    ) -> Report:
+        # Discover the listing before locking any report row. The locked reread
+        # must still identify the same lead and listing.
+        association = self._reports.get_rental_association(report_id)
+        if association is None:
+            raise ReportNotFoundError("Report does not exist.")
+        lead_id, listing_id = association
+        changed = "Rental report association changed during this request. Refresh and retry."
+        if lead_id is not None:
+            if listing_id is None:
+                raise ReportStateError(changed)
+            lock_listing_workflow(
+                self._db,
+                listing_id,
+                ReportStateError,
+                allow_archived=True,
+                missing=ReportStateError(changed),
+            )
+
+        report = self._get_report(report_id, for_update=True)
+        if report.lead_id != lead_id:
+            raise ReportStateError(changed)
+        if lead_id is not None:
+            if self._reports.get_rental_association(report_id) != association:
+                raise ReportStateError(changed)
+            revalidate_admin()
+        return report
 
     def _record_and_commit(
         self,
@@ -343,31 +390,34 @@ class ReportService:
         note: str | None = None,
     ) -> None:
         try:
-            self._reports.add_history(
-                report_id,
-                actor_user_id,
-                action,
-                note,
-            )
-            record_security_audit(
-                self._db,
-                actor_user_id=actor_user_id,
-                actor_role="admin",
-                action_type=f"report.{action}",
-                resource_type="report",
-                resource_id=report_id,
-                reason=(
-                    "Report decision is retained in report history."
-                    if action
-                    in {"resolved", "dismissed", "escalated", "priority_changed"}
-                    else None
-                ),
-                monitor_abuse=True,
-            )
+            self._record_action(report_id, actor_user_id, action, note)
             self._db.commit()
         except SQLAlchemyError:
             self._db.rollback()
             raise
+
+    def _record_action(
+        self,
+        report_id: int,
+        actor_user_id: int,
+        action: str,
+        note: str | None,
+    ) -> None:
+        self._reports.add_history(report_id, actor_user_id, action, note)
+        record_security_audit(
+            self._db,
+            actor_user_id=actor_user_id,
+            actor_role="admin",
+            action_type=f"report.{action}",
+            resource_type="report",
+            resource_id=report_id,
+            reason=(
+                "Report decision is retained in report history."
+                if action in {"resolved", "dismissed", "escalated", "priority_changed"}
+                else None
+            ),
+            monitor_abuse=True,
+        )
 
     def _get_report(
         self,

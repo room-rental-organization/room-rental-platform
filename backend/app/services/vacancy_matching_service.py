@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from time import perf_counter
 
@@ -32,6 +32,8 @@ from app.schemas.vacancy_matching import (
     TenantVacancyMatch,
     TenantVacancyMatchPage,
 )
+from app.services.match_review import MATCH_REVIEW_PURPOSE, reviewed_match_facts
+from app.services.rental_state_token import RentalStateSigner
 from app.services.trust_verification_service import TrustVerificationService
 from app.schemas.trust_verification import PublicTenantTrustIndicators
 from app.services.tenant_rental_profile_service import (
@@ -109,6 +111,7 @@ class VacancyMatchingService:
         if (
             listing.status != "active"
             or listing.availability_status != "available"
+            or not self._profiles.listing_inventory_is_available(listing)
             or self._listings.get_latest_moderation_decisions(
                 [listing.listing_id],
             ).get(listing.listing_id)
@@ -130,7 +133,7 @@ class VacancyMatchingService:
                 today=discovery_date,
                 minimum_score=minimum_score,
             )
-            profiles = self._profiles.list_eligible_profiles(
+            scored_profiles = self._profiles.list_eligible_profiles(
                 vacancy,
                 listing,
                 consent_version=consent_version,
@@ -138,22 +141,24 @@ class VacancyMatchingService:
                 limit=limit,
                 offset=offset,
                 minimum_score=minimum_score,
+                scored=True,
             )
         except SQLAlchemyError:
             self._db.rollback()
             raise
 
         tenant_trust = self._trust.public_tenant_trust_for_users(
-            [profile.tenant_id for profile in profiles],
+            [row[0].tenant_id for row in scored_profiles],
         )
         items = [
             self._score_profile(
                 profile,
                 vacancy,
                 listing,
+                points,
                 tenant_trust=tenant_trust[profile.tenant_id],
             )
-            for profile in profiles
+            for profile, *points in scored_profiles
         ]
         self._analytics.record_matching_execution(
             "landlord_candidates",
@@ -240,22 +245,22 @@ class VacancyMatchingService:
                 area_id=area_id,
                 maximum_rent=maximum_rent,
                 room_type=room_type,
+                scored=True,
             )
         except SQLAlchemyError:
             self._db.rollback()
             raise
 
         trust_by_listing = self._trust.public_trust_for_matching_listings(
-            [listing for _, listing, _ in vacancies],
+            [row[1] for row in vacancies],
         )
         scored_matches = []
         exposure_inputs = []
-        for vacancy, listing, matched_profile in vacancies:
+        for vacancy, listing, matched_profile, location, budget, accommodation, move_in, revision in vacancies:
             scored_match = self._score_profile(
-                matched_profile,
-                vacancy,
-                listing,
+                matched_profile, vacancy, listing, (location, budget, accommodation, move_in),
             )
+            review_facts = reviewed_match_facts(tenant_id, vacancy, listing, matched_profile, revision)
             scored_matches.append(
                 (
                     vacancy.vacancy_id,
@@ -268,6 +273,7 @@ class VacancyMatchingService:
                     listing.updated_at,
                     vacancy.updated_at,
                     scored_match,
+                    review_facts,
                     trust_by_listing[listing.listing_id],
                 ),
             )
@@ -279,6 +285,7 @@ class VacancyMatchingService:
             now=current_time,
         )
         items = []
+        signer = RentalStateSigner(purpose=MATCH_REVIEW_PURPOSE) if scored_matches else None
         for (
             vacancy_id,
             listing_id,
@@ -290,11 +297,15 @@ class VacancyMatchingService:
             listing_updated_at,
             vacancy_updated_at,
             scored_match,
+            review_facts,
             landlord_trust,
         ) in scored_matches:
             items.append(
                 TenantVacancyMatch(
                     match_exposure_id=exposure_ids[vacancy_id],
+                    match_review=signer.issue(
+                        [exposure_ids[vacancy_id], review_facts], current_time.astimezone(timezone.utc),
+                    ),
                     vacancy_id=vacancy_id,
                     listing_id=listing_id,
                     room_title=room_title,
@@ -335,6 +346,7 @@ class VacancyMatchingService:
         profile: TenantRentalProfile,
         vacancy: Vacancy,
         listing: Listing,
+        points,
         *,
         tenant_trust: PublicTenantTrustIndicators | None = None,
     ) -> VacancyMatch:
@@ -347,13 +359,10 @@ class VacancyMatchingService:
                 "Matching query returned an incomplete tenant profile.",
             )
 
-        location_matches = any(
-            area.area_id == listing.area_id
-            for area in profile.preferred_locations
+        location_points, budget_points, room_type_points, move_in_points = (
+            Decimal(str(value)).quantize(cls.SCORE_QUANTUM, rounding=ROUND_HALF_UP) for value in points
         )
-        location_points = Decimal(
-            cls.LOCATION_POINTS if location_matches else 0,
-        )
+        location_matches = location_points > 0
         if location_matches:
             location_reason = (
                 "Location matches one of the tenant's preferred areas."
@@ -363,42 +372,21 @@ class VacancyMatchingService:
                 "The listing area is not among the tenant's preferred areas."
             )
 
-        rent = Decimal(vacancy.monthly_rent)
-        minimum_budget = (
-            None
-            if profile.minimum_budget is None
-            else Decimal(profile.minimum_budget)
+        budget_reason = (
+            "Monthly rent is within the tenant's budget."
+            if budget_points == cls.BUDGET_POINTS
+            else "Monthly rent is below the tenant's preferred minimum, but within the maximum budget."
         )
-        if minimum_budget is None or rent >= minimum_budget:
-            budget_points = Decimal(cls.BUDGET_POINTS)
-            budget_reason = "Monthly rent is within the tenant's budget."
-        else:
-            budget_points = (
-                Decimal(cls.BUDGET_POINTS)
-                * rent
-                / minimum_budget
-            ).quantize(cls.SCORE_QUANTUM, rounding=ROUND_HALF_UP)
-            budget_reason = (
-                "Monthly rent is below the tenant's preferred minimum, "
-                "but within the maximum budget."
-            )
 
         preferred_room_type = profile.preferred_room_type
         if preferred_room_type is None:
-            room_type_points = Decimal(
-                cls.ACCOMMODATION_TYPE_POINTS,
-            )
             room_type_reason = (
                 "No accommodation type preference was set; this criterion "
                 "is neutral."
             )
         elif preferred_room_type == listing.room_type:
-            room_type_points = Decimal(
-                cls.ACCOMMODATION_TYPE_POINTS,
-            )
             room_type_reason = "Accommodation type matches."
         else:
-            room_type_points = Decimal("0")
             room_type_reason = (
                 "Accommodation type does not match the tenant's preference."
             )
@@ -406,13 +394,6 @@ class VacancyMatchingService:
         days_after_availability = (
             profile.expected_move_in_date - vacancy.availability_date
         ).days
-        move_in_points = (
-            Decimal(cls.MOVE_IN_DATE_POINTS)
-            * Decimal(
-                cls.MOVE_IN_WINDOW_DAYS - days_after_availability,
-            )
-            / Decimal(cls.MOVE_IN_WINDOW_DAYS)
-        ).quantize(cls.SCORE_QUANTUM, rounding=ROUND_HALF_UP)
         if days_after_availability == 0:
             move_in_reason = (
                 "Available date matches the expected move-in date."

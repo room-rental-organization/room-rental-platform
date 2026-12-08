@@ -74,6 +74,16 @@ class SafeJsonFormatter(logging.Formatter):
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
 
 
+def log_database_failure(logger: logging.Logger, operation: str, error: Exception) -> None:
+    logger.error(
+        "Database operation failed: %s (%s)",
+        operation,
+        type(error).__name__,
+        extra={"event_name": "database_operation_failed", "database_operation": operation,
+               "failure_type": type(error).__name__},
+    )
+
+
 def configure_logging() -> None:
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.INFO)

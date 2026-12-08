@@ -1,11 +1,13 @@
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import require_admin_permission, require_any_role
+from app.api.dependencies import require_admin_permission, require_any_role, require_role
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.report import (
@@ -34,6 +36,27 @@ tenant_dependency = require_any_role("tenant", "landlord")
 admin_read_dependency = require_admin_permission("reports.read")
 admin_manage_dependency = require_admin_permission("reports.manage")
 admin_resolve_dependency = require_admin_permission("reports.resolve")
+_admin_role_dependency = require_role("admin")
+
+
+def _revalidate_report_admin(
+    current_admin: User,
+    db: Session,
+    permission_dependency: Callable[..., User],
+) -> None:
+    admin = db.get(User, current_admin.user_id, populate_existing=True)
+    if admin is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if admin.is_suspended:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is currently restricted.",
+        )
+    permission_dependency(_admin_role_dependency(admin, db), db)
 
 
 def get_report_service(db: Session = Depends(get_db)) -> ReportService:
@@ -174,9 +197,16 @@ def assign_report(
     report_id: Annotated[int, Path(gt=0)],
     current_admin: User = Depends(admin_manage_dependency),
     service: ReportService = Depends(get_report_service),
+    db: Session = Depends(get_db),
 ) -> ReportResponse:
     try:
-        return service.assign_to_self(report_id, current_admin.user_id)
+        return service.assign_to_self(
+            report_id,
+            current_admin.user_id,
+            revalidate_admin=partial(
+                _revalidate_report_admin, current_admin, db, admin_manage_dependency,
+            ),
+        )
     except (ReportNotFoundError, ReportStateError, SQLAlchemyError) as exc:
         _raise_report_http_error(exc, report_id)
 
@@ -231,12 +261,16 @@ def resolve_report(
     request: ReportResolutionRequest,
     current_admin: User = Depends(admin_resolve_dependency),
     service: ReportService = Depends(get_report_service),
+    db: Session = Depends(get_db),
 ) -> ReportResponse:
     try:
         return service.resolve_report(
             report_id,
             current_admin.user_id,
             request.note,
+            revalidate_admin=partial(
+                _revalidate_report_admin, current_admin, db, admin_resolve_dependency,
+            ),
         )
     except (ReportNotFoundError, ReportStateError, SQLAlchemyError) as exc:
         _raise_report_http_error(exc, report_id)
@@ -251,12 +285,16 @@ def dismiss_report(
     request: ReportResolutionRequest,
     current_admin: User = Depends(admin_resolve_dependency),
     service: ReportService = Depends(get_report_service),
+    db: Session = Depends(get_db),
 ) -> ReportResponse:
     try:
         return service.dismiss_report(
             report_id,
             current_admin.user_id,
             request.note,
+            revalidate_admin=partial(
+                _revalidate_report_admin, current_admin, db, admin_resolve_dependency,
+            ),
         )
     except (ReportNotFoundError, ReportStateError, SQLAlchemyError) as exc:
         _raise_report_http_error(exc, report_id)

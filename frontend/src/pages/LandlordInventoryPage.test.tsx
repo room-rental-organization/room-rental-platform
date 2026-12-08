@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type InventoryProperty, type InventoryRoomRead, type InventorySummary, type RoomRentalState } from "../api";
-import LandlordInventoryPage, { matchInventoryPath, type InventoryView } from "./LandlordInventoryPage";
+import LandlordInventoryPage, { ManagedSpaceUsage, matchInventoryPath, type InventoryView } from "./LandlordInventoryPage";
 import { useInventoryQuery } from "./useInventoryQuery";
 
 vi.mock("./useInventoryQuery", () => ({ useInventoryQuery: vi.fn() }));
@@ -79,6 +79,36 @@ beforeEach(() => {
   mockQuery.mockReturnValue({ result: { status: "loading" }, retry });
 });
 
+describe("managed space usage", () => {
+  const usage = <ManagedSpaceUsage accessToken="fixture" onNavigate={vi.fn()} onSignOut={vi.fn()} refreshVersion={0} />;
+
+  it("shows owned space counts and keeps unmapped listings separate", () => {
+    data({ ...summary, unmapped_legacy_listings: 3, invalid_listing_links: 1, reconciliation_incomplete: true });
+    const html = renderToStaticMarkup(usage);
+    expect(html).toContain("<dt>Total managed spaces</dt><dd>11</dd>");
+    expect(html).toContain("<dt>Archived spaces</dt><dd>1</dd>");
+    expect(html).toContain("<dt>Unmapped legacy listings</dt><dd>3</dd>");
+    expect(html).toContain("Reconciliation incomplete");
+    expect(html).toContain("1 listing has an invalid or duplicate space link.");
+  });
+
+  it("shows unavailable reconciliation without making up a zero", () => {
+    data(summary);
+    const html = renderToStaticMarkup(usage);
+    expect(html).toContain("<dt>Total managed spaces</dt><dd>11</dd>");
+    expect(html).toContain("Legacy reconciliation details are unavailable");
+    expect(html).not.toContain("<dt>Unmapped legacy listings</dt>");
+  });
+
+  it("shows a retry instead of fabricated space counts when the read fails", () => {
+    mockQuery.mockReturnValueOnce({ result: { status: "error", error: new ApiError("Unavailable", 503) }, retry });
+    const html = renderToStaticMarkup(usage);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("<dt>Total managed spaces</dt>");
+  });
+});
+
 describe("bulk advertisement preparation entry", () => {
   it("routes the property workspace separately from individual duplication", () => {
     expect(matchInventoryPath("/landlord/properties/12/advertisements/prepare")).toEqual({
@@ -97,6 +127,20 @@ describe("bulk advertisement preparation entry", () => {
     const archived = load({ kind: "bulk-advertisements", propertyId: 12 });
     expect(archived).toContain("Advertisements can only be prepared for an active property");
     expect(archived).not.toContain("Choose up to");
+  });
+});
+
+describe("upcoming vacancy preparation entry", () => {
+  it("routes within the property workspace and gives archived properties a blocked state", () => {
+    expect(matchInventoryPath("/landlord/properties/12/vacancies/prepare")).toEqual({
+      kind: "bulk-vacancies", propertyId: 12,
+    });
+    data([]);
+    data({ data: property, etag: '"1"' });
+    expect(load({ kind: "property", propertyId: 12 })).toContain('href="/landlord/properties/12/vacancies/prepare"');
+    data([]);
+    data({ data: { ...property, archived_at: property.updated_at }, etag: '"1"' });
+    expect(load({ kind: "bulk-vacancies", propertyId: 12 })).toContain("can only be prepared for an active property");
   });
 });
 
@@ -143,12 +187,13 @@ describe("My Properties workspace", () => {
   it("renders portfolio totals, review link, owned location and a next page action", () => {
     data([{ area_id: 4, name: "Parkview" }]);
     data(summary);
-    data({ items: [property], next_cursor: 21 });
-    data(summary);
+    data({ items: [{ ...property, space_counts: summary }], next_cursor: 21 });
 
     const html = load();
     expect(html).toContain("My Properties");
     expect(html).toContain("<dt>Active managed rooms</dt><dd>11</dd>");
+    expect(html).toContain("<dt>Active rooms</dt><dd>11</dd>");
+    expect(mockQuery).toHaveBeenCalledTimes(3); // Areas, portfolio summary and one property page.
     expect(html).toContain("<dt>Open vacancies</dt><dd>3</dd>");
     expect(html).toContain("<dt>Occupied rooms</dt><dd>4</dd>");
     expect(html).toContain("2 rooms are awaiting property confirmation");

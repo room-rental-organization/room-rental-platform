@@ -751,12 +751,9 @@ class NotificationOutboxServiceTests(unittest.TestCase):
             ),
         )
         self.assertEqual(notifications[0].status, "pending")
-        self.assertEqual(notifications[1].status, "sent")
+        self.assertEqual(notifications[1].status, "pending")
         self.assertEqual(notifications[1].notification_type, "vacancy_match")
-        self.assertEqual(
-            notifications[1].delivery_attempts[0].channel,
-            "in_app",
-        )
+        self.assertEqual(notifications[1].delivery_attempts, [])
 
     def test_daily_saved_search_events_are_grouped_idempotently(self) -> None:
         event = NotificationOutboxEvent(
@@ -862,7 +859,7 @@ class NotificationOutboxServiceTests(unittest.TestCase):
     def test_closure_cancels_only_pending_delivery_and_no_closure_message(
         self,
     ) -> None:
-        event = SimpleNamespace(vacancy_id=20, outbox_event_id=15)
+        event = NotificationOutboxEvent(vacancy_id=20, outbox_event_id=15)
 
         self.service._cancel_pending_vacancy_alerts(event)
 
@@ -881,11 +878,11 @@ class NotificationOutboxServiceTests(unittest.TestCase):
         )
         self.db.get.return_value = event
 
-        self.service._retry_or_fail(8, RuntimeError("unavailable"))
+        self.service._retry_or_fail(8, RuntimeError("private tenant@example.test"))
 
         self.assertEqual(event.status, "failed")
         self.assertIsNone(event.locked_at)
-        self.assertEqual(event.last_error, "unavailable")
+        self.assertEqual(event.last_error, "RuntimeError")
         self.db.commit.assert_called_once()
 
 

@@ -1,10 +1,11 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.observability import log_database_failure
 from app.api.dependencies import get_current_user, require_role
 from app.db.session import get_db
 from app.models.user import User
@@ -50,7 +51,7 @@ def list_my_contact_requests(
     try:
         requests = service.list_for_tenant(current_tenant.user_id)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to retrieve tenant contact requests")
+        log_database_failure(logger, "tenant_contact_requests", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Contact requests are temporarily unavailable.",
@@ -75,7 +76,7 @@ def list_received_contact_requests(
             current_landlord.user_id,
         )
     except SQLAlchemyError as exc:
-        logger.exception("Failed to retrieve landlord contact requests")
+        log_database_failure(logger, "landlord_contact_requests", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Contact requests are temporarily unavailable.",
@@ -113,6 +114,7 @@ def list_received_contact_requests(
 def create_contact_request(
     listing_id: Annotated[int, Path(gt=0)],
     match_exposure_id: Annotated[int | None, Query(gt=0)] = None,
+    match_review: Annotated[str | None, Header(alias="X-Match-Review", max_length=512)] = None,
     current_tenant: User = Depends(tenant_dependency),
     service: ContactRequestService = Depends(get_contact_request_service),
 ) -> ContactRequestResponse:
@@ -127,6 +129,7 @@ def create_contact_request(
                 current_tenant.user_id,
                 listing_id,
                 match_exposure_id=match_exposure_id,
+                **({"match_review": match_review} if match_review is not None else {}),
             )
     except ContactRequestListingUnavailableError as exc:
         raise HTTPException(
@@ -154,7 +157,7 @@ def create_contact_request(
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:
-        logger.exception("Failed to create contact request")
+        log_database_failure(logger, "create_contact_request", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Contact request could not be created right now.",
@@ -180,7 +183,7 @@ def update_contact_request_status(
     try:
         roles = RoleRepository(db).list_for_user(current_user.user_id)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to check contact request update permissions")
+        log_database_failure(logger, "contact_request_update_permissions", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Contact request could not be updated right now.",
@@ -214,7 +217,7 @@ def update_contact_request_status(
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:
-        logger.exception("Failed to update contact request %s", request_id)
+        log_database_failure(logger, "update_contact_request", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Contact request could not be updated right now.",

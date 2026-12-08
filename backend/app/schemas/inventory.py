@@ -2,6 +2,8 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
+from app.schemas.vacancy_batch import VacancyPreparation
+
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -218,9 +220,31 @@ class PropertyPage(BaseModel):
     next_cursor: int | None
 
 
+class PropertySpaceCounts(BaseModel):
+    active_managed_spaces: int
+    spaces_with_open_vacancies: int
+    spaces_with_current_occupancies: int
+
+
+class PropertyWithSpaceCounts(PropertyResponse):
+    space_counts: PropertySpaceCounts
+
+
+class PropertyPageWithSpaceCounts(PropertyPage):
+    items: list[PropertyWithSpaceCounts]
+
+
 class RentableSpacePage(BaseModel):
     items: list[RentableSpaceReadResponse]
     next_cursor: int | None
+
+
+class RentableSpacePreparationRead(RentableSpaceReadResponse):
+    vacancy_preparation: VacancyPreparation
+
+
+class RentableSpacePreparationPage(RentableSpacePage):
+    items: list[RentableSpacePreparationRead]
 
 
 class LifecycleConfirmation(BaseModel):
@@ -255,3 +279,9 @@ class InventorySummary(BaseModel):
     spaces_with_current_occupancies: int
     spaces_without_active_vacancy: int
     spaces_requiring_reconciliation: int
+
+
+class InventoryPortfolioSummary(InventorySummary):
+    unmapped_legacy_listings: int
+    invalid_listing_links: int
+    reconciliation_incomplete: bool

@@ -77,6 +77,7 @@ const tenantMatches: TenantVacancyMatchPage = {
   items: [
     {
       match_exposure_id: 801,
+      match_review: "opaque-review-fixture",
       vacancy_id: 21,
       listing_id: 12,
       room_title: "Garden room",
@@ -321,7 +322,7 @@ describe("tenant rental profile page", () => {
     expect(markup).toContain("95.00/100");
     expect(markup).toContain("Monthly rent is within your budget.");
     expect(markup).toContain(
-      'href="/listings/12?match_exposure_id=801"',
+      'href="/listings/12?match_exposure_id=801#match-review=opaque-review-fixture"',
     );
     expect(markup).toContain("Refresh suggestions");
     expect(markup).toContain("Load more vacancies");

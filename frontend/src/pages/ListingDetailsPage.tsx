@@ -31,6 +31,7 @@ type ListingDetailsPageProps = {
   isTenant: boolean;
   listingId: number;
   matchExposureId?: number | null;
+  matchReview?: string | null;
   onReportListing?: (listingId: number) => void;
   onReportLandlord?: (listingId: number) => void;
   onNavigate: (path: string) => void;
@@ -144,6 +145,7 @@ export default function ListingDetailsPage({
   isTenant,
   listingId,
   matchExposureId,
+  matchReview,
   onReportListing,
   onReportLandlord,
   onNavigate,
@@ -257,6 +259,7 @@ export default function ListingDetailsPage({
           accessToken,
           listingId,
           matchExposureId,
+          matchReview,
         );
       } else {
         await createContactRequest(accessToken, listingId);
@@ -867,7 +870,12 @@ export default function ListingDetailsPage({
                 )}
                 {contactRequestError !== null && (
                   <p role="alert" style={{ color: "#9b2820" }}>
-                    {contactRequestError}
+                    {contactRequestError}{" "}
+                    {matchExposureId != null && (
+                      <AppLink href="/tenant?view=matches" onNavigate={onNavigate}>
+                        Return to your rental matches
+                      </AppLink>
+                    )}
                   </p>
                 )}
                 {contactRequestNotice !== null && (

@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, select, update
+from sqlalchemy import String, case, cast, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,7 @@ from app.repositories.listing_repository import ListingRepository
 from app.repositories.vacancy_matching_repository import (
     VacancyMatchingRepository,
 )
+from app.services.matching_alert_state import MATCH_NOTIFICATION_TYPES, vacancy_alert_is_superseded
 from app.services.saved_search_alert_service import SavedSearchAlertService
 from app.services.notification_schedule_service import (
     NotificationScheduleService,
@@ -265,9 +266,11 @@ class NotificationOutboxService:
             except (RuntimeError, SQLAlchemyError) as exc:
                 self._db.rollback()
                 self._retry_or_fail(event_id, exc)
-                logger.exception(
-                    "Notification outbox event %s failed",
+                logger.error(
+                    "Notification outbox event %s failed (%s)",
                     event_id,
+                    type(exc).__name__,
+                    extra={"event_name": "notification_outbox_event_failed", "failure_type": type(exc).__name__},
                 )
                 continue
 
@@ -608,7 +611,9 @@ class NotificationOutboxService:
             if event.vacancy_id is not None
             else None
         )
-        if vacancy is None or vacancy.status != "open":
+        if vacancy is None or vacancy.status != "open" or vacancy_alert_is_superseded(
+            self._db, vacancy.vacancy_id, event.vacancy_event_id,
+        ):
             return
         now = self._now()
         if vacancy.expires_at is not None and vacancy.expires_at <= now:
@@ -900,7 +905,8 @@ class NotificationOutboxService:
             if event_keys[tenant_id] in existing_keys:
                 continue
             in_app_visible = tenant_id in in_app_tenant_ids
-            in_app_due = delivery_at <= now
+            # Matching alerts take the same live eligibility path even when due immediately.
+            in_app_due = delivery_at <= now and notification_type not in MATCH_NOTIFICATION_TYPES
             notification = RentalInterestNotification(
                 recipient_user_id=tenant_id,
                 interest_id=None,
@@ -1072,19 +1078,45 @@ class NotificationOutboxService:
 
         if event.vacancy_id is None:
             return
+        notification = RentalInterestNotification
+        source = NotificationOutboxEvent.__table__.alias("vacancy_alert_source")
+        key = cast(notification.recipient_user_id, String)
+        source_event = select(source.c.outbox_event_id).where(
+            source.c.vacancy_id == event.vacancy_id,
+            or_(
+                notification.event_key == source.c.event_key + ":" + key,
+                notification.event_key == "saved-search-vacancy:" + cast(source.c.vacancy_event_id, String) + ":" + key,
+            ),
+        ).correlate(notification)
+        if event.vacancy_event_id is not None:
+            is_older = source.c.vacancy_event_id < event.vacancy_event_id
+            older_outbox = or_(
+                NotificationOutboxEvent.vacancy_event_id < event.vacancy_event_id,
+                NotificationOutboxEvent.vacancy_event_id.is_(None)
+                & (NotificationOutboxEvent.outbox_event_id < event.outbox_event_id),
+            )
+        else:
+            is_older = source.c.outbox_event_id < event.outbox_event_id
+            older_outbox = NotificationOutboxEvent.outbox_event_id < event.outbox_event_id
+        older_notification = or_(
+            source_event.where(is_older).exists(),
+            ~source_event.exists() & (notification.created_at <= (event.created_at or self._now())),
+        )
         self._db.execute(
             update(RentalInterestNotification)
             .where(
                 RentalInterestNotification.vacancy_id == event.vacancy_id,
                 RentalInterestNotification.whatsapp_delivery_status
                 == "pending",
+                older_notification,
             )
             .values(
                 whatsapp_delivery_status="skipped",
                 whatsapp_next_attempt_at=None,
                 last_error="Vacancy closed before WhatsApp delivery.",
                 status=case(
-                    (RentalInterestNotification.in_app_visible.is_(True), "sent"),
+                    (RentalInterestNotification.status == "sent", "sent"),
+                    (RentalInterestNotification.in_app_visible.is_(True), "pending"),
                     else_="cancelled",
                 ),
             ),
@@ -1093,8 +1125,7 @@ class NotificationOutboxService:
             update(NotificationOutboxEvent)
             .where(
                 NotificationOutboxEvent.vacancy_id == event.vacancy_id,
-                NotificationOutboxEvent.outbox_event_id
-                != event.outbox_event_id,
+                older_outbox,
                 NotificationOutboxEvent.event_type.in_(
                     ("vacancy_available", "vacancy_updated"),
                 ),
@@ -1270,7 +1301,7 @@ class NotificationOutboxService:
         event.available_at = self._now() + timedelta(
             seconds=30 * (2 ** max(0, event.attempts - 1)),
         )
-        event.last_error = str(error)[:255]
+        event.last_error = type(error).__name__
         self._commit()
 
     def _commit(self) -> None:

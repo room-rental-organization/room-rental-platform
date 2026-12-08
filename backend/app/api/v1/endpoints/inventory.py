@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
@@ -18,16 +19,20 @@ from app.schemas.inventory import (
     BulkRoomRegistration,
     BulkRoomRegistrationResponse,
     InventorySummary,
+    InventoryPortfolioSummary,
     LifecycleConfirmation,
     SpaceArchiveEligibility,
     ListingLinkRequest,
     MembershipConfirmation,
     PropertyCreate,
     PropertyPage,
+    PropertyPageWithSpaceCounts,
     PropertyResponse,
     PropertyUpdate,
     RentableSpaceCreate,
     RentableSpacePage,
+    RentableSpacePreparationPage,
+    RentableSpacePreparationRead,
     RentableSpaceReadResponse,
     RentableSpaceResponse,
     RentableSpaceUpdate,
@@ -36,6 +41,9 @@ from app.schemas.listing_draft_batch import (
     BulkListingDraftRequest, BulkListingDraftResponse, DraftBatchIssue, DraftTarget, DraftTargetDetails,
     SharedDraftFields,
 )
+from app.schemas.vacancy_batch import BulkVacancyRequest, BulkVacancyResponse, VacancyBatchIssue, VacancyTarget
+from app.services.rental_state_token import BUSINESS_ZONE
+from app.services.vacancy_batch_service import VacancyBatchError, VacancyBatchService
 from app.services.listing_draft_batch_service import ListingDraftBatchError, ListingDraftBatchService
 from app.services.inventory_service import (
     InventoryAreaError,
@@ -85,7 +93,20 @@ class _BulkRegistrationRoute(APIRoute):
         return handle
 
 
-class _BulkDraftRoute(_BulkRegistrationRoute):
+class _BulkDatabaseRoute(_BulkRegistrationRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except SQLAlchemyError:
+                raise HTTPException(503, "Inventory is temporarily unavailable.", headers=_PRIVATE_HEADERS) from None
+
+        return handle
+
+
+class _BulkDraftRoute(_BulkDatabaseRoute):
     def validation_detail(self, exc: RequestValidationError):
         issues = []
         for error in exc.errors():
@@ -107,16 +128,28 @@ class _BulkDraftRoute(_BulkRegistrationRoute):
             ).model_dump(exclude_none=True))
         return {"code": "invalid_draft_batch", "issues": issues}
 
-    def get_route_handler(self):
-        handler = super().get_route_handler()
 
-        async def handle(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except SQLAlchemyError:
-                raise HTTPException(503, "Inventory is temporarily unavailable.", headers=_PRIVATE_HEADERS) from None
-
-        return handle
+class _BulkVacancyRoute(_BulkDatabaseRoute):
+    def validation_detail(self, exc: RequestValidationError):
+        issues = []
+        for error in exc.errors():
+            loc = error["loc"][1:] if error["loc"][0:1] == ("body",) else ()
+            indices = [loc[1]] if len(loc) >= 2 and loc[0] == "targets" and isinstance(loc[1], int) else []
+            field = None
+            if indices and len(loc) >= 3 and loc[2] in VacancyTarget.model_fields:
+                field = loc[2]
+                if field == "overrides" and len(loc) >= 4 and loc[3] in {"availability_date", "monthly_rent"}:
+                    field = loc[3]
+            elif len(loc) >= 2 and loc[0] == "defaults" and loc[1] in {"availability_date", "monthly_rent"}:
+                field = loc[1]
+            elif loc and loc[0] in BulkVacancyRequest.model_fields:
+                field = loc[0]
+            code = {
+                "monthly_rent": "invalid_monthly_rent",
+                "availability_date": "invalid_availability_date",
+            }.get(field, "invalid_request_field")
+            issues.append(VacancyBatchIssue(code=code, item_indices=indices, field=field).model_dump(exclude_none=True))
+        return {"code": "invalid_vacancy_batch", "issues": issues}
 
 
 def get_inventory_service(db: Annotated[Session, Depends(get_db)]) -> InventoryService:
@@ -171,13 +204,16 @@ def _resource_headers(response: Response, row_version: int) -> None:
     response.headers["ETag"] = f'"{row_version}"'
 
 
-@router.get("/properties", response_model=PropertyPage)
+@router.get("/properties", response_model=PropertyPageWithSpaceCounts | PropertyPage)
 def list_properties(
     response: Response, landlord: Landlord, service: Service,
     cursor: Cursor = None, limit: Limit = 50, archived: bool | None = None,
+    space_counts: bool = False,
 ) -> PropertyPage:
     with _inventory_errors():
-        result = service.list_properties(landlord.user_id, cursor=cursor, limit=limit, archived=archived)
+        result = service.list_properties(
+            landlord.user_id, cursor=cursor, limit=limit, archived=archived, space_counts=space_counts,
+        )
     response.headers.update(_PRIVATE_HEADERS)
     return result
 
@@ -219,17 +255,35 @@ def update_property(
     return result
 
 
-@router.get("/rentable-spaces", response_model=RentableSpacePage)
+@router.get("/rentable-spaces", response_model=RentableSpacePreparationPage | RentableSpacePage)
 def list_spaces(
-    response: Response, landlord: Landlord, service: Service,
+    response: Response, landlord: Landlord, service: Service, db: Annotated[Session, Depends(get_db)],
     property_id: PropertyFilter = None, provisional: bool | None = None,
     archived: bool | None = None, cursor: Cursor = None, limit: Limit = 50,
+    vacancy_preparation: bool = False,
 ) -> RentableSpacePage:
     with _inventory_errors():
+        now = datetime.now(BUSINESS_ZONE) if vacancy_preparation else None
         result = service.list_spaces(
             landlord.user_id, property_id=property_id, provisional=provisional,
-            archived=archived, cursor=cursor, limit=limit,
+            archived=archived, cursor=cursor, limit=limit, as_of_date=now.date() if now else None,
         )
+        if now is not None:
+            facts = VacancyBatchService(db).preview(
+                landlord.user_id, [room.rentable_space_id for room in result.items], now=now,
+            )
+            if len(facts) != len(result.items):
+                raise InventoryNotFoundError
+            result = RentableSpacePreparationPage(
+                next_cursor=result.next_cursor,
+                items=[
+                    RentableSpacePreparationRead(
+                        **room.model_dump(exclude={"membership_state"}),
+                        vacancy_preparation=facts[room.rentable_space_id],
+                    )
+                    for room in result.items
+                ],
+            )
     response.headers.update(_PRIVATE_HEADERS)
     return result
 
@@ -321,6 +375,34 @@ router.add_api_route(
 )
 
 
+def create_vacancies_bulk(
+    property_id: ResourceId, changes: BulkVacancyRequest, response: Response,
+    landlord: Landlord, db: Annotated[Session, Depends(get_db)],
+) -> BulkVacancyResponse:
+    with _inventory_errors():
+        try:
+            result = VacancyBatchService(db).create(landlord.user_id, property_id, changes)
+        except VacancyBatchError as exc:
+            status = 422 if exc.code == "invalid_vacancy_batch" else 409
+            detail = {"code": exc.code, "issues": [issue.model_dump(exclude_none=True) for issue in exc.issues]}
+            raise HTTPException(status, detail) from None
+    response.headers.update(_PRIVATE_HEADERS)
+    if result.outcome == "replayed":
+        response.status_code = 200
+    return result
+
+
+router.add_api_route(
+    "/properties/{property_id}/vacancies/bulk",
+    create_vacancies_bulk,
+    methods=["POST"],
+    status_code=201,
+    response_model=BulkVacancyResponse,
+    responses={200: {"model": BulkVacancyResponse}},
+    route_class_override=_BulkVacancyRoute,
+)
+
+
 @router.patch("/rentable-spaces/{rentable_space_id}", response_model=RentableSpaceResponse)
 def update_space(
     rentable_space_id: ResourceId, changes: RentableSpaceUpdate, response: Response,
@@ -353,10 +435,10 @@ def link_listing(
     return result
 
 
-@router.get("/inventory/summary", response_model=InventorySummary)
+@router.get("/inventory/summary", response_model=InventoryPortfolioSummary)
 def inventory_portfolio_summary(
     response: Response, landlord: Landlord, service: Service,
-) -> InventorySummary:
+) -> InventoryPortfolioSummary:
     with _inventory_errors():
         result = service.summarize(landlord.user_id)
     response.headers.update(_PRIVATE_HEADERS)

@@ -25,6 +25,7 @@ from app.core.vacancy_matching_rules import (
     MOVE_IN_WINDOW_DAYS,
 )
 from app.models.amenity import listing_amenities
+from app.models.inventory import Property, RentableSpace
 from app.models.listing import Listing
 from app.models.listing_moderation import ListingModeration
 from app.models.role import Role
@@ -33,8 +34,9 @@ from app.models.tenant_rental_profile import (
     tenant_rental_profile_amenities,
     tenant_rental_profile_locations,
 )
+from app.models.user import User
 from app.models.user_role import UserRole
-from app.models.vacancy import Vacancy
+from app.models.vacancy import Vacancy, VacancyLifecycleEvent
 
 
 class VacancyMatchingRepository:
@@ -76,7 +78,8 @@ class VacancyMatchingRepository:
         offset: int,
         minimum_score: Decimal | None = None,
         tenant_id: int | None = None,
-    ) -> list[TenantRentalProfile]:
+        scored: bool = False,
+    ) -> list:
         filters = list(
             self._eligibility_filters(
                 vacancy,
@@ -108,6 +111,8 @@ class VacancyMatchingRepository:
             .limit(limit)
             .offset(offset)
         )
+        if scored:
+            return list(self._db.execute(statement.add_columns(*self._score_parts(vacancy, listing))))
         return list(self._db.scalars(statement).all())
 
     def count_eligible_vacancies(
@@ -161,7 +166,8 @@ class VacancyMatchingRepository:
         area_id: int | None = None,
         maximum_rent: Decimal | None = None,
         room_type: str | None = None,
-    ) -> list[Row[tuple[Vacancy, Listing, TenantRentalProfile]]]:
+        scored: bool = False,
+    ) -> list[Row]:
         latest_moderation_decision = (
             self._latest_moderation_decision_subquery()
         )
@@ -197,53 +203,98 @@ class VacancyMatchingRepository:
             .limit(limit)
             .offset(offset)
         )
+        if scored:
+            statement = statement.add_columns(*self._score_parts(Vacancy, Listing), self.vacancy_revision())
         return list(self._db.execute(statement).all())
 
     @staticmethod
+    def vacancy_revision():
+        return (
+            select(func.max(VacancyLifecycleEvent.event_id))
+            .where(VacancyLifecycleEvent.vacancy_id == Vacancy.vacancy_id)
+            .correlate(Vacancy).scalar_subquery()
+        )
+
+    @staticmethod
+    def _inventory_is_available(listing):
+        blocked = (
+            select(RentableSpace.rentable_space_id)
+            .outerjoin(Property, Property.property_id == RentableSpace.property_id)
+            .where(RentableSpace.rentable_space_id == listing.rentable_space_id)
+            .where(or_(RentableSpace.archived_at.is_not(None), Property.archived_at.is_not(None)))
+        )
+        if listing is Listing:
+            blocked = blocked.correlate(Listing)
+        return ~blocked.exists()
+
+    def listing_inventory_is_available(self, listing: Listing) -> bool:
+        if listing.rentable_space_id is None:
+            return True
+        return bool(self._db.scalar(select(self._inventory_is_available(listing))))
+
+    def match_is_current(
+        self, tenant_id: int, vacancy_id: int, *, consent_version: str, now: datetime,
+    ) -> bool:
+        statement = (
+            select(Vacancy.vacancy_id)
+            .join(Listing, Listing.listing_id == Vacancy.listing_id)
+            .join(TenantRentalProfile, TenantRentalProfile.tenant_id == tenant_id)
+            .where(
+                Vacancy.vacancy_id == vacancy_id, Vacancy.status == "open",
+                or_(Vacancy.expires_at.is_(None), Vacancy.expires_at > now),
+                Listing.status == "active", Listing.availability_status == "available",
+                self._latest_moderation_decision_subquery() == "approved",
+                *self._eligibility_filters(Vacancy, Listing, consent_version=consent_version, today=now.date()),
+            )
+        )
+        return self._db.scalar(statement) is not None
+
     def _eligibility_filters(
+        self,
         vacancy: Vacancy,
         listing: Listing,
         *,
         consent_version: str,
         today: date,
     ) -> tuple[ColumnElement[bool], ...]:
-        required_amenity_count = (
-            select(func.count(tenant_rental_profile_amenities.c.amenity_id))
+        listing_has_amenity = (
+            select(listing_amenities.c.amenity_id)
             .where(
-                tenant_rental_profile_amenities.c.profile_id
-                == TenantRentalProfile.profile_id,
-            )
-            .correlate(TenantRentalProfile)
-            .scalar_subquery()
-        )
-        available_required_amenity_count = (
-            select(func.count(tenant_rental_profile_amenities.c.amenity_id))
-            .select_from(
-                tenant_rental_profile_amenities.join(
-                    listing_amenities,
-                    listing_amenities.c.amenity_id
-                    == tenant_rental_profile_amenities.c.amenity_id,
-                ),
-            )
-            .where(
-                tenant_rental_profile_amenities.c.profile_id
-                == TenantRentalProfile.profile_id,
                 listing_amenities.c.listing_id == listing.listing_id,
+                listing_amenities.c.amenity_id == tenant_rental_profile_amenities.c.amenity_id,
             )
-            .correlate(TenantRentalProfile)
-            .scalar_subquery()
+            .correlate(tenant_rental_profile_amenities, Listing)
+            .exists()
+        )
+        missing_required_amenity = (
+            select(tenant_rental_profile_amenities.c.amenity_id)
+            .where(
+                tenant_rental_profile_amenities.c.profile_id == TenantRentalProfile.profile_id,
+                ~listing_has_amenity,
+            )
+            .correlate(TenantRentalProfile, Listing)
+            .exists()
         )
         tenant_role_exists = exists(
             select(1)
             .select_from(UserRole)
             .join(Role, Role.role_id == UserRole.role_id)
-            .where(
+            .join(User, User.user_id == UserRole.user_id)
+            .where(User.is_suspended.is_(False),
                 UserRole.user_id == TenantRentalProfile.tenant_id,
                 Role.name == "tenant",
             ),
         )
 
+        move_in_window = (
+            self._move_in_date_window_filters() if vacancy is Vacancy else (
+                TenantRentalProfile.expected_move_in_date >= vacancy.availability_date,
+                TenantRentalProfile.expected_move_in_date <= vacancy.availability_date + timedelta(days=MOVE_IN_WINDOW_DAYS),
+            )
+        )
         return (
+            TenantRentalProfile.tenant_id != listing.landlord_id,
+            self._inventory_is_available(listing),
             TenantRentalProfile.participation_status == "active",
             TenantRentalProfile.consent_version == consent_version,
             TenantRentalProfile.consented_at.is_not(None),
@@ -257,14 +308,10 @@ class VacancyMatchingRepository:
             ),
             TenantRentalProfile.expected_move_in_date.is_not(None),
             TenantRentalProfile.expected_move_in_date >= today,
-            TenantRentalProfile.expected_move_in_date
-            >= vacancy.availability_date,
-            TenantRentalProfile.expected_move_in_date
-            <= vacancy.availability_date
-            + timedelta(days=MOVE_IN_WINDOW_DAYS),
+            *move_in_window,
             TenantRentalProfile.preferred_locations.any(),
             tenant_role_exists,
-            required_amenity_count == available_required_amenity_count,
+            ~missing_required_amenity,
         )
 
     def _vacancy_eligibility_filters(
@@ -279,62 +326,13 @@ class VacancyMatchingRepository:
         maximum_rent: Decimal | None,
         room_type: str | None,
     ) -> tuple[ColumnElement[bool], ...]:
-        required_amenity_count = (
-            select(func.count(tenant_rental_profile_amenities.c.amenity_id))
-            .where(
-                tenant_rental_profile_amenities.c.profile_id == profile_id,
-            )
-            .correlate(Vacancy, Listing)
-            .scalar_subquery()
-        )
-        available_required_amenity_count = (
-            select(func.count(tenant_rental_profile_amenities.c.amenity_id))
-            .select_from(
-                tenant_rental_profile_amenities.join(
-                    listing_amenities,
-                    listing_amenities.c.amenity_id
-                    == tenant_rental_profile_amenities.c.amenity_id,
-                ),
-            )
-            .where(
-                tenant_rental_profile_amenities.c.profile_id == profile_id,
-                listing_amenities.c.listing_id == Listing.listing_id,
-            )
-            .correlate(Vacancy, Listing)
-            .scalar_subquery()
-        )
-        tenant_role_exists = exists(
-            select(1)
-            .select_from(UserRole)
-            .join(Role, Role.role_id == UserRole.role_id)
-            .where(
-                UserRole.user_id == TenantRentalProfile.tenant_id,
-                Role.name == "tenant",
-            ),
-        )
         filters: list[ColumnElement[bool]] = [
             TenantRentalProfile.profile_id == profile_id,
-            TenantRentalProfile.participation_status == "active",
-            TenantRentalProfile.consent_version == consent_version,
-            TenantRentalProfile.consented_at.is_not(None),
-            TenantRentalProfile.maximum_budget.is_not(None),
-            TenantRentalProfile.maximum_budget > Decimal("0"),
-            TenantRentalProfile.maximum_budget >= Vacancy.monthly_rent,
-            or_(
-                TenantRentalProfile.minimum_budget.is_(None),
-                TenantRentalProfile.minimum_budget
-                <= TenantRentalProfile.maximum_budget,
-            ),
-            TenantRentalProfile.expected_move_in_date.is_not(None),
-            TenantRentalProfile.expected_move_in_date >= today,
-            *self._move_in_date_window_filters(),
-            TenantRentalProfile.preferred_locations.any(),
             Vacancy.status == "open",
             or_(Vacancy.expires_at.is_(None), Vacancy.expires_at > now),
             Listing.status == "active",
             Listing.availability_status == "available",
-            tenant_role_exists,
-            required_amenity_count == available_required_amenity_count,
+            *self._eligibility_filters(Vacancy, Listing, consent_version=consent_version, today=today),
         ]
         if area_id is not None:
             filters.append(Listing.area_id == area_id)
@@ -382,11 +380,11 @@ class VacancyMatchingRepository:
             Vacancy.availability_date <= expected_move_in,
         )
 
-    def _score_expression(
+    def _score_parts(
         self,
         vacancy: Vacancy,
         listing: Listing,
-    ) -> ColumnElement[Any]:
+    ) -> tuple[ColumnElement[Any], ...]:
         location_match = exists(
             select(1)
             .select_from(tenant_rental_profile_locations)
@@ -436,12 +434,11 @@ class VacancyMatchingRepository:
             literal(Decimal(MOVE_IN_WINDOW_DAYS)) - day_difference
         ) / literal(Decimal(MOVE_IN_WINDOW_DAYS))
 
-        return (
-            location_points
-            + func.round(budget_points, 2)
-            + room_type_points
-            + func.round(move_in_points, 2)
-        )
+        return location_points, func.round(budget_points, 2), room_type_points, func.round(move_in_points, 2)
+
+    def _score_expression(self, vacancy, listing) -> ColumnElement[Any]:
+        location, budget, accommodation, date_points = self._score_parts(vacancy, listing)
+        return func.round(location + budget + accommodation + date_points, 2)
 
     def _move_in_day_difference(
         self,

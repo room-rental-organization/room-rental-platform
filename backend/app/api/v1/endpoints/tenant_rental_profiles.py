@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.observability import log_database_failure
 from app.api.dependencies import require_role
 from app.db.session import get_db
 from app.models.user import User
@@ -62,7 +63,7 @@ def discover_ready_to_move_profiles(
             offset=offset,
         )
     except SQLAlchemyError as exc:
-        logger.exception("Failed to retrieve Ready-to-Move discovery profiles")
+        log_database_failure(logger, "ready_to_move_discovery", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Tenant discovery is temporarily unavailable.",
@@ -140,7 +141,7 @@ def create_my_rental_profile(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to create tenant rental profile")
+        log_database_failure(logger, "create_rental_profile", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Tenant rental profile is temporarily unavailable.",
@@ -166,7 +167,7 @@ def get_my_rental_profile(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to retrieve tenant rental profile")
+        log_database_failure(logger, "read_rental_profile", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Tenant rental profile is temporarily unavailable.",
@@ -189,7 +190,7 @@ def update_my_rental_profile(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to update tenant rental preferences")
+        log_database_failure(logger, "update_rental_profile", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Tenant rental preferences could not be updated right now.",
@@ -211,7 +212,7 @@ def get_my_ready_to_move_status(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to retrieve tenant pool status")
+        log_database_failure(logger, "read_ready_to_move_status", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Ready-to-Move status is temporarily unavailable.",
@@ -234,7 +235,7 @@ def activate_ready_to_move(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to activate Ready-to-Move participation")
+        log_database_failure(logger, "activate_ready_to_move", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Ready-to-Move participation could not be activated.",
@@ -256,7 +257,7 @@ def pause_ready_to_move(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to pause Ready-to-Move participation")
+        log_database_failure(logger, "pause_ready_to_move", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Ready-to-Move participation could not be paused.",
@@ -278,7 +279,7 @@ def reactivate_ready_to_move(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to reactivate Ready-to-Move participation")
+        log_database_failure(logger, "reactivate_ready_to_move", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Ready-to-Move participation could not be reactivated.",
@@ -300,7 +301,7 @@ def withdraw_ready_to_move(
     except TenantRentalProfileError as exc:
         _raise_profile_error(exc)
     except SQLAlchemyError as exc:
-        logger.exception("Failed to withdraw Ready-to-Move participation")
+        log_database_failure(logger, "withdraw_ready_to_move", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Ready-to-Move participation could not be withdrawn.",

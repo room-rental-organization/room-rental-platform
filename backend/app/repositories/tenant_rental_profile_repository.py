@@ -26,7 +26,7 @@ class TenantRentalProfileRepository:
             .where(TenantRentalProfile.tenant_id == tenant_id)
         )
         if for_update:
-            statement = statement.with_for_update(of=TenantRentalProfile)
+            statement = statement.with_for_update(of=TenantRentalProfile).execution_options(populate_existing=True)
         return self._db.scalar(statement)
 
     def add(

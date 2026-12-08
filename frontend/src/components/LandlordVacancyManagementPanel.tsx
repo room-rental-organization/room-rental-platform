@@ -36,6 +36,7 @@ type LandlordVacancyManagementPanelProps = {
   focusVacancyId?: number | null;
   focusedOnly?: boolean;
   openFocusedMatches?: boolean;
+  onViewRegisteredInterest?: () => void;
   onVacancyChanged: () => Promise<void>;
   refreshVersion: number;
 };
@@ -53,6 +54,7 @@ type VacancyCardProps = {
   onFill: () => void;
   onEdit: () => void;
   focusMatches: boolean;
+  onViewRegisteredInterest?: () => void;
 };
 
 const emptySummary: VacancySummary = {
@@ -250,9 +252,12 @@ export function VacancyMatchResults({
   }
   if (matches.items.length === 0) {
     return (
-      <p className="landlord-empty-state">
-        No eligible Ready-to-Move profiles match this vacancy right now.
-      </p>
+      <>
+        <p className="landlord-empty-state" role="status">
+          No eligible Ready-to-Move profiles match this vacancy right now.
+        </p>
+        <button className="secondary-button" type="button" onClick={onRefresh}>Refresh matches</button>
+      </>
     );
   }
 
@@ -397,6 +402,7 @@ export function VacancyCard({
   onFill,
   onEdit,
   focusMatches,
+  onViewRegisteredInterest,
 }: VacancyCardProps) {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [areMatchesOpen, setAreMatchesOpen] = useState(false);
@@ -579,6 +585,11 @@ export function VacancyCard({
             confirmed bookings. Private contact details are not shown, and
             viewing a match does not contact the tenant.
           </p>
+          {onViewRegisteredInterest && (
+            <button className="secondary-button" type="button" onClick={onViewRegisteredInterest}>
+              Manage registered tenant interest
+            </button>
+          )}
           <VacancyMatchResults
             error={matchesError}
             isLoading={isLoadingMatches}
@@ -670,6 +681,7 @@ export default function LandlordVacancyManagementPanel({
   focusVacancyId = null,
   focusedOnly = false,
   openFocusedMatches = true,
+  onViewRegisteredInterest,
   onVacancyChanged,
   refreshVersion,
 }: LandlordVacancyManagementPanelProps) {
@@ -1127,7 +1139,8 @@ export default function LandlordVacancyManagementPanel({
                                 openFocusedMatches && focusVacancyId === vacancy.vacancy_id
                               }
                               isUpdating={updating}
-                              key={`${vacancy.vacancy_id}-${vacancy.updated_at}`}
+                              key={`${accessToken}-${vacancy.vacancy_id}-${vacancy.updated_at}-${listing?.updated_at ?? ""}`}
+                              onViewRegisteredInterest={onViewRegisteredInterest}
                               listing={listing}
                               onCancel={() => {
                                 if (

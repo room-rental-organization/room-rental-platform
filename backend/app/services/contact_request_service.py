@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from sqlalchemy import select
@@ -7,6 +7,11 @@ from sqlalchemy.orm import Session
 
 from app.models.contact_request import ContactRequest
 from app.models.vacancy import Vacancy
+from app.repositories.tenant_rental_profile_repository import TenantRentalProfileRepository
+from app.repositories.vacancy_matching_repository import VacancyMatchingRepository
+from app.services.match_review import MATCH_REVIEW_PURPOSE, reviewed_match_facts
+from app.services.rental_state_token import RentalStateSigner
+from app.services.tenant_rental_profile_service import TenantRentalProfileService
 from app.models.vacancy_match_exposure import VacancyMatchExposure
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.conversation_repository import ConversationRepository
@@ -78,6 +83,8 @@ class ContactRequestService:
         tenant_id: int,
         listing_id: int,
         match_exposure_id: int | None = None,
+        *,
+        match_review: str | None = None,
     ) -> ContactRequest:
         unavailable = "Listing is not available for contact requests."
         lock_listing_workflow(
@@ -125,27 +132,18 @@ class ContactRequestService:
                 VacancyMatchExposure,
                 match_exposure_id,
             )
-            exposure_vacancy = (
-                self._db.get(Vacancy, exposure.vacancy_id)
-                if exposure is not None
-                else None
-            )
-            if (
-                exposure is None
-                or exposure.tenant_id != tenant_id
-                or exposure.exposed_at > datetime.now()
-                or exposure_vacancy is None
-                or exposure_vacancy.listing_id != listing_id
-            ):
-                raise ContactRequestMatchAttributionError(
-                    "The match attribution is invalid for this enquiry.",
-                )
+            try:
+                self._require_current_match(tenant_id, listing, vacancy, exposure, match_review)
+            except ContactRequestMatchAttributionError:
+                self._db.rollback()
+                raise
             if self._db.scalar(
                 select(ContactRequest.request_id).where(
                     ContactRequest.match_exposure_id
                     == exposure.exposure_id,
                 ),
             ) is not None:
+                self._db.rollback()
                 raise ContactRequestMatchAttributionError(
                     "The match attribution has already been used.",
                 )
@@ -211,6 +209,37 @@ class ContactRequestService:
             raise
 
         return contact_request
+
+    def _require_current_match(self, tenant_id, listing, vacancy, exposure, review):
+        now = datetime.now()
+        invalid = ContactRequestMatchAttributionError(
+            "The rental match is no longer current. Refresh your matches and try again.",
+        )
+        if (
+            exposure is None or exposure.tenant_id != tenant_id or vacancy is None
+            or vacancy.vacancy_id != exposure.vacancy_id or exposure.exposed_at > now
+        ):
+            raise invalid
+        profile = TenantRentalProfileRepository(self._db).get_for_tenant(tenant_id, for_update=True)
+        matching = VacancyMatchingRepository(self._db)
+        if profile is None or not matching.match_is_current(
+            tenant_id, vacancy.vacancy_id, consent_version=TenantRentalProfileService.CURRENT_CONSENT_VERSION, now=now,
+        ):
+            raise invalid
+        if review is None:
+            # Legacy links can refer only to an unchanged same-day exposure.
+            if exposure.exposure_date != now.date() or exposure.exposed_at < max(
+                vacancy.updated_at, listing.updated_at,
+                profile.updated_at.replace(tzinfo=None),
+            ):
+                raise invalid
+            return
+        revision = self._db.scalar(
+            select(matching.vacancy_revision()).select_from(Vacancy).where(Vacancy.vacancy_id == vacancy.vacancy_id),
+        )
+        snapshot = [exposure.exposure_id, reviewed_match_facts(tenant_id, vacancy, listing, profile, revision)]
+        if RentalStateSigner(purpose=MATCH_REVIEW_PURPOSE).conflict(review, snapshot, now.astimezone(timezone.utc)):
+            raise invalid
 
     def _record_duplicate_attempt(
         self,

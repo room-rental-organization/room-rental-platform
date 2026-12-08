@@ -41,6 +41,7 @@ def _vacancy_in(status: str):
 def inventory_state(
     landlord_id: int, today: date, *, property_id: int | None = None,
     space_id: int | None = None, room_ids=None, include_room_data: bool = False,
+    property_ids: list[int] | None = None,
 ):
     occupancy = select(Occupancy.occupancy_id).where(
         Occupancy.listing_id == Listing.listing_id,
@@ -125,6 +126,8 @@ def inventory_state(
         )
     if room_ids is not None:
         query = query.where(RentableSpace.rentable_space_id.in_(room_ids))
+    if property_ids is not None:
+        query = query.where(RentableSpace.property_id.in_(property_ids))
     if property_id is not None:
         query = query.where(RentableSpace.property_id == property_id)
     if space_id is not None:
@@ -155,24 +158,58 @@ def room_rental_state(landlord_id: int, today: date, *, space_id: int | None = N
     ).order_by(facts.c.space_id)
 
 
+def _card_counts(columns, count_spaces):
+    return (
+        count_spaces.filter(columns.archived_at.is_(None)).label("active_managed_spaces"),
+        count_spaces.filter(columns.open_vacancy).label("spaces_with_open_vacancies"),
+        count_spaces.filter(columns.ongoing_occupancy).label("spaces_with_current_occupancies"),
+    )
+
+
+def property_space_counts(landlord_id: int, property_ids: list[int], today: date):
+    spaces = inventory_state(landlord_id, today, property_ids=property_ids).subquery()
+    c = spaces.c
+    return select(c.property_id, *_card_counts(c, func.count(c.space_id.distinct()))).group_by(c.property_id)
+
+
 def inventory_summary(state):
     spaces = state.subquery()
     c = spaces.c
+    # Rental facts can classify a space. They cannot add to physical capacity.
+    count_spaces = func.count(c.space_id.distinct())
     return select(
-        func.count().label("total_spaces"),
-        func.count().filter(c.archived_at.is_(None)).label("active_managed_spaces"),
-        func.count().filter(c.archived_at.is_not(None)).label("archived_spaces"),
-        func.count().filter(c.property_id.is_(None)).label("provisional_spaces"),
-        func.count().filter(c.listing_id.is_not(None)).label("linked_spaces"),
-        func.count().filter(c.listing_id.is_(None)).label("unlinked_spaces"),
-        func.count().filter(c.open_vacancy).label("spaces_with_open_vacancies"),
-        func.count().filter(c.upcoming_vacancy).label("spaces_with_upcoming_vacancies"),
-        func.count().filter(c.paused_vacancy).label("spaces_with_paused_vacancies"),
-        func.count().filter(c.ongoing_occupancy).label("spaces_with_current_occupancies"),
-        func.count().filter(~or_(c.open_vacancy, c.upcoming_vacancy, c.paused_vacancy)).label(
+        count_spaces.label("total_spaces"),
+        *_card_counts(c, count_spaces),
+        count_spaces.filter(c.archived_at.is_not(None)).label("archived_spaces"),
+        count_spaces.filter(c.property_id.is_(None)).label("provisional_spaces"),
+        count_spaces.filter(c.listing_id.is_not(None)).label("linked_spaces"),
+        count_spaces.filter(c.listing_id.is_(None)).label("unlinked_spaces"),
+        count_spaces.filter(c.upcoming_vacancy).label("spaces_with_upcoming_vacancies"),
+        count_spaces.filter(c.paused_vacancy).label("spaces_with_paused_vacancies"),
+        count_spaces.filter(~or_(c.open_vacancy, c.upcoming_vacancy, c.paused_vacancy)).label(
             "spaces_without_active_vacancy",
         ),
-        func.count().filter(or_(
+        count_spaces.filter(or_(
             c.reconciliation_required, _archived_workflow_drift(c),
         )).label("spaces_requiring_reconciliation"),
     ).select_from(spaces)
+
+
+def portfolio_listing_reconciliation(landlord_id: int):
+    """Count owner listings needing mapping review without estimating capacity."""
+    unmapped = Listing.rentable_space_id.is_(None)
+    valid = RentableSpace.rentable_space_id.is_not(None)
+    invalid_links = func.count().filter(and_(~unmapped, ~valid))
+    duplicate_claims = func.count().filter(valid) - func.count(RentableSpace.rentable_space_id.distinct())
+    return (
+        select(
+            func.count().filter(unmapped).label("unmapped_legacy_listings"),
+            (invalid_links + duplicate_claims).label("invalid_listing_links"),
+        )
+        .select_from(Listing)
+        .outerjoin(RentableSpace, and_(
+            RentableSpace.rentable_space_id == Listing.rentable_space_id,
+            RentableSpace.landlord_id == Listing.landlord_id,
+        ))
+        .where(Listing.landlord_id == landlord_id)
+    )

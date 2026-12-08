@@ -14,6 +14,7 @@ from fastapi import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.observability import log_database_failure
 from app.api.dependencies import require_admin_permission, require_role
 from app.db.session import get_db
 from app.models.user import User
@@ -99,7 +100,7 @@ def _raise_vacancy_http_error(
             detail=str(error),
         ) from error
 
-    logger.exception("Vacancy request failed for %s", vacancy_id)
+    log_database_failure(logger, "vacancy_request", error)
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Vacancy data is temporarily unavailable.",
@@ -188,15 +189,11 @@ def get_my_vacancy_matches(
             offset=offset,
             minimum_score=minimum_score,
         )
-    except VacancyMatchingNotFoundError as exc:
+    except (VacancyMatchingNotFoundError, VacancyMatchingForbiddenError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except VacancyMatchingForbiddenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=str(exc),
+            detail="Vacancy not found.",
+            headers={"Cache-Control": "no-store"},
         ) from exc
     except VacancyMatchingUnavailableError as exc:
         raise HTTPException(
@@ -204,7 +201,7 @@ def get_my_vacancy_matches(
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:
-        logger.exception("Failed to retrieve vacancy matches for %s", vacancy_id)
+        log_database_failure(logger, "landlord_vacancy_matches", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Vacancy matches are temporarily unavailable.",
@@ -256,10 +253,7 @@ def get_my_rental_profile_matches(
             detail=str(exc),
         ) from exc
     except SQLAlchemyError as exc:
-        logger.exception(
-            "Failed to retrieve vacancy matches for tenant %s",
-            current_tenant.user_id,
-        )
+        log_database_failure(logger, "tenant_vacancy_matches", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Vacancy matches are temporarily unavailable.",

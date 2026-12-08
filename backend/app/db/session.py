@@ -10,7 +10,7 @@ from app.core.observability import instrument_database_engine
 
 @lru_cache
 def get_engine() -> Engine:
-    engine = create_engine(get_settings().database_url, pool_pre_ping=True)
+    engine = create_engine(get_settings().database_url, pool_pre_ping=True, hide_parameters=True)
     instrument_database_engine(engine)
     return engine
 

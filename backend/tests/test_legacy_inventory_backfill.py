@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import create_engine, event, func, insert, select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
 
 from app.db.base import Base
 from app.jobs import backfill_legacy_inventory as backfill
@@ -25,6 +26,7 @@ from app.models.trust_verification import (
 from app.models.user import User
 from app.models.vacancy import Occupancy, Vacancy, VacancyLifecycleEvent
 from app.models.vacancy_match_exposure import VacancyMatchExposure
+from app.services.inventory_service import InventoryService
 
 
 DAY = date(2026, 12, 1)
@@ -203,9 +205,21 @@ def test_backfill_preserves_historical_rows_and_existing_mapping(fixture_db):
             select(SPACES).where(SPACES.c.rentable_space_id == existing_space),
         ).one()
 
+    with Session(fixture_db) as session:
+        capacity_before = InventoryService(session).summarize(1)
+        assert (capacity_before.active_managed_spaces, capacity_before.unmapped_legacy_listings) == (1, 2)
+        assert capacity_before.reconciliation_incomplete
+
     report = backfill.run_backfill(fixture_db, execute=True, batch_size=2)
     assert report.complete
     assert report.before.eligible_unmapped == 3
+    with Session(fixture_db) as session:
+        capacity_after = InventoryService(session).summarize(1)
+        assert (capacity_after.active_managed_spaces, capacity_after.unmapped_legacy_listings) == (3, 0)
+        assert capacity_after.provisional_spaces == 2
+        assert capacity_after.reconciliation_incomplete  # Property membership is still provisional.
+        foreign = InventoryService(session).summarize(2)
+        assert (foreign.active_managed_spaces, foreign.provisional_spaces, foreign.unmapped_legacy_listings) == (1, 1, 0)
     assert report.after.mapped_provisional == 3 and report.after.mapped_other == 1
     assert report.after.orphan_legacy_spaces == 0
     with fixture_db.connect() as connection:

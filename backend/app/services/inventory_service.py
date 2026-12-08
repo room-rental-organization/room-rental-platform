@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Literal, get_args
+from typing import Literal, get_args, overload
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
@@ -21,6 +21,8 @@ from app.repositories.inventory_state import (
     SPACE_BLOCKER_CODES,
     inventory_state,
     inventory_summary,
+    portfolio_listing_reconciliation,
+    property_space_counts,
     room_rental_state,
 )
 from app.schemas.inventory import (
@@ -30,11 +32,15 @@ from app.schemas.inventory import (
     BulkRoomRegistration,
     BulkRoomRegistrationResponse,
     InventorySummary,
+    InventoryPortfolioSummary,
     SpaceArchiveEligibility,
     ListingLinkRequest,
     MembershipConfirmation,
     PropertyCreate,
     PropertyPage,
+    PropertyPageWithSpaceCounts,
+    PropertySpaceCounts,
+    PropertyWithSpaceCounts,
     PropertyResponse,
     PropertyUpdate,
     RentableSpaceCreate,
@@ -225,6 +231,7 @@ class InventoryService:
         cursor: int | None = None,
         limit: int = 50,
         archived: bool | None = None,
+        space_counts: bool = False,
     ) -> PropertyPage:
         limit = self._page_limit(limit)
         query = select(Property).where(Property.landlord_id == landlord_id)
@@ -233,9 +240,28 @@ class InventoryService:
         if archived is not None:
             query = query.where(Property.archived_at.is_not(None) if archived else Property.archived_at.is_(None))
         rows = self._db.scalars(query.order_by(Property.property_id).limit(limit + 1)).all()
-        return PropertyPage(
-            items=[PropertyResponse.model_validate(row) for row in rows[:limit]],
-            next_cursor=rows[limit - 1].property_id if len(rows) > limit else None,
+        items = [PropertyResponse.model_validate(row) for row in rows[:limit]]
+        next_cursor = rows[limit - 1].property_id if len(rows) > limit else None
+        if not space_counts:
+            return PropertyPage(items=items, next_cursor=next_cursor)
+        if not items:
+            return PropertyPageWithSpaceCounts(items=[], next_cursor=None)
+
+        counts = {
+            row["property_id"]: PropertySpaceCounts.model_validate(row)
+            for row in self._db.execute(
+                property_space_counts(landlord_id, [item.property_id for item in items], date.today()),
+            ).mappings()
+        }
+        empty = PropertySpaceCounts(
+            active_managed_spaces=0, spaces_with_open_vacancies=0, spaces_with_current_occupancies=0,
+        )
+        return PropertyPageWithSpaceCounts(
+            items=[
+                PropertyWithSpaceCounts(**item.model_dump(), space_counts=counts.get(item.property_id, empty))
+                for item in items
+            ],
+            next_cursor=next_cursor,
         )
 
     def update_property(
@@ -412,6 +438,7 @@ class InventoryService:
         archived: bool | None = None,
         property_id: int | None = None,
         provisional: bool | None = None,
+        as_of_date: date | None = None,
     ) -> RentableSpacePage:
         limit = self._page_limit(limit)
         query = select(RentableSpace.rentable_space_id.label("space_id")).where(
@@ -434,7 +461,7 @@ class InventoryService:
         window = query.order_by(RentableSpace.rentable_space_id).limit(limit + 1).cte("owned_room_window")
         visible = select(window.c.space_id).order_by(window.c.space_id).limit(limit)
         has_more = select(func.count()).select_from(window).scalar_subquery() > limit
-        today = date.today()
+        today = as_of_date or date.today()
         rows = self._db.execute(
             room_rental_state(landlord_id, today, room_ids=visible).add_columns(has_more.label("has_more")),
         ).mappings().all()
@@ -575,6 +602,12 @@ class InventoryService:
         )
         return SpaceArchiveEligibility(eligible=not codes, blockers=_archive_blockers(codes))
 
+    @overload
+    def summarize(self, landlord_id: int, property_id: None = None) -> InventoryPortfolioSummary: ...
+
+    @overload
+    def summarize(self, landlord_id: int, property_id: int) -> InventorySummary: ...
+
     def summarize(self, landlord_id: int, property_id: int | None = None) -> InventorySummary:
         counts = select(
             func.count().filter(Property.archived_at.is_(None)).label("active_properties"),
@@ -587,10 +620,21 @@ class InventoryService:
         spaces = inventory_summary(
             inventory_state(landlord_id, date.today(), property_id=property_id),
         ).subquery()
-        row = self._db.execute(
-            select(*properties.c, *spaces.c).select_from(properties.join(spaces, true())),
-        ).mappings().one()
-        return InventorySummary(property_id=property_id, **row)
+        statement = select(*properties.c, *spaces.c).select_from(properties.join(spaces, true()))
+        if property_id is not None:
+            row = self._db.execute(statement).mappings().one()
+            return InventorySummary(property_id=property_id, **row)
+
+        listings = portfolio_listing_reconciliation(landlord_id).subquery()
+        row = self._db.execute(statement.add_columns(*listings.c).join(listings, true())).mappings().one()
+        return InventoryPortfolioSummary(
+            **row,
+            reconciliation_incomplete=any(
+                row[key] > 0 for key in (
+                    "spaces_requiring_reconciliation", "unmapped_legacy_listings", "invalid_listing_links",
+                )
+            ),
+        )
 
     def transition_property(
         self, landlord_id: int, property_id: int, expected_version: int, *, archive: bool,

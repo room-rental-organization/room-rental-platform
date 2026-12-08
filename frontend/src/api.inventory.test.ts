@@ -3,6 +3,7 @@
 import {
   ApiError,
   createMyBulkAdvertisementDrafts,
+  createMyUpcomingVacancies,
   getMyInventoryRooms,
   getMyInventorySummary,
   getMyListings,
@@ -45,14 +46,16 @@ describe("landlord inventory API", () => {
 
   it("uses archive filters and cursor pagination, including separately scoped review rooms", async () => {
     const page = { items: [], next_cursor: 21 };
-    const fetch = mockResponses({ body: page }, { body: page }, { body: page });
+    const fetch = mockResponses({ body: page }, { body: page }, { body: page }, { body: page });
 
     await expect(getMyProperties("landlord", { limit: 6, cursor: 12, archived: true })).resolves.toEqual(page);
+    await getMyProperties("landlord", { limit: 6, cursor: null, spaceCounts: true });
     await getMyInventoryRooms("landlord", { propertyId: 12, limit: 12, cursor: null });
     await getMyInventoryRooms("landlord", { provisional: true, limit: 12, cursor: 21 });
 
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
       "/api/v1/users/me/properties?limit=6&cursor=12&archived=true",
+      "/api/v1/users/me/properties?limit=6&space_counts=true",
       "/api/v1/users/me/rentable-spaces?limit=12&property_id=12",
       "/api/v1/users/me/rentable-spaces?limit=12&cursor=21&provisional=true",
     ]);
@@ -114,6 +117,27 @@ describe("landlord inventory API", () => {
       expect(options.cache).toBe("no-store");
       expect(options.signal).toBe(signal);
       expect(options.body).toBe(JSON.stringify(payload));
+    }
+  });
+
+  it("requests vacancy preparation explicitly and sends the unchanged reviewed payload for replay", async () => {
+    const fetch = mockResponses({ body: { items: [], next_cursor: null } },
+      { status: 201, body: { outcome: "created" } }, { status: 200, body: { outcome: "replayed" } });
+    const { signal } = new AbortController();
+    await getMyInventoryRooms("owner", { propertyId: 12, cursor: 5, limit: 10, vacancyPreparation: true }, signal);
+    const payload = {
+      client_request_id: "70296eb5-bd3b-4b73-a563-625f46da1591", confirmed: true as const,
+      defaults: { availability_date: "2030-02-01", monthly_rent: "3500.10" },
+      targets: [{ rentable_space_id: 8, listing_id: 77, expected_room_version: 2, expected_rental_state: "opaque" }],
+    };
+    await expect(createMyUpcomingVacancies("owner", 12, payload, signal)).resolves.toEqual({ outcome: "created" });
+    await expect(createMyUpcomingVacancies("owner", 12, payload, signal)).resolves.toEqual({ outcome: "replayed" });
+    expect(fetch.mock.calls[0][0]).toBe("/api/v1/users/me/rentable-spaces?limit=10&cursor=5&property_id=12&vacancy_preparation=true");
+    for (const [path, options] of fetch.mock.calls.slice(1)) {
+      expect(path).toBe("/api/v1/users/me/properties/12/vacancies/bulk");
+      expect(options.body).toBe(JSON.stringify(payload));
+      expect(options.headers.get("authorization")).toBe("Bearer owner");
+      expect(options.cache).toBe("no-store");
     }
   });
 

@@ -2,14 +2,17 @@ import json
 import logging
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.observability import (
     SafeJsonFormatter,
     correlation_scope,
     instrument_database_engine,
+    log_database_failure,
 )
 from app.core.request_context import (
     get_correlation_id,
@@ -19,6 +22,27 @@ from app.core.request_context import (
 
 
 class ObservabilityTests(unittest.TestCase):
+    def test_engine_and_handled_logs_omit_sensitive_database_material(self) -> None:
+        from app.db.session import get_engine
+
+        with patch("app.db.session.get_settings", return_value=SimpleNamespace(database_url="sqlite:///:memory:")):
+            engine = get_engine.__wrapped__()
+        try:
+            with engine.connect() as connection:
+                with self.assertRaises(SQLAlchemyError) as failure:
+                    connection.execute(text("SELECT * FROM missing_fixture WHERE name = :name"), {
+                        "name": "private-parameter@example.test",
+                    })
+            self.assertNotIn("private-parameter@example.test", str(failure.exception))
+            driver_error = SQLAlchemyError("driver details contain private-identifier")
+            with self.assertLogs("app.test", level="ERROR") as captured:
+                log_database_failure(logging.getLogger("app.test"), "fixture_read", driver_error)
+            self.assertIn("fixture_read", captured.output[0])
+            self.assertNotIn("private-identifier", captured.output[0])
+            self.assertIsNone(captured.records[0].exc_info)
+        finally:
+            engine.dispose()
+
     def test_json_formatter_omits_messages_and_unapproved_fields(self) -> None:
         try:
             raise ValueError("private token value")
