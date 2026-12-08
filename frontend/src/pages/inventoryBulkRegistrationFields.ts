@@ -14,14 +14,14 @@ export function normalizedRoom(room: RoomFields): RoomFields {
   };
 }
 
-export function generatedRooms(prefix: string, quantity: string, start: string): RoomFields[] | null {
+export function generatedRooms(prefix: string, quantity: string, start: string, referencePrefix = prefix): RoomFields[] | null {
   const count = Number(quantity);
   const first = Number(start);
   if (!prefix.trim() || !/^\d+$/.test(quantity) || count < 1 || count > MAX_BULK_ROOMS
     || !/^\d+$/.test(start) || !Number.isSafeInteger(first + (count - 1))) return null;
   return Array.from({ length: count }, (_, index) => {
-    const name = prefix.trim() + " " + String(first + index).padStart(2, "0");
-    return { name, space_key: suggestRoomReference(name) };
+    const suffix = String(first + index).padStart(2, "0");
+    return { name: prefix.trim() + " " + suffix, space_key: suggestRoomReference((referencePrefix.trim() || prefix.trim()) + " " + suffix) };
   });
 }
 

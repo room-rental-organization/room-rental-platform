@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -204,6 +205,8 @@ class ActiveRoomVacancy(BaseModel):
 class RoomRentalState(BaseModel):
     as_of_date: date
     listing_status: Literal["pending", "active", "taken", "expired", "removed", "draft", "closed"] | None
+    listing_room_type: str | None = None
+    listing_monthly_rent: Decimal | None = None
     active_vacancy: ActiveRoomVacancy | None
     current_occupancy: bool | None
     future_occupancy: bool | None

@@ -120,6 +120,7 @@ def inventory_state(
             RentableSpace.name, RentableSpace.kind, RentableSpace.space_key,
             RentableSpace.created_at, RentableSpace.updated_at, RentableSpace.row_version,
             Listing.status.label("listing_status"),
+            Listing.room_type.label("listing_room_type"), Listing.monthly_rent.label("listing_monthly_rent"),
             Vacancy.vacancy_id, Vacancy.status.label("vacancy_status"),
             Vacancy.availability_date, Vacancy.expires_at,
             *(condition.label(code) for code, condition in reasons.items()),

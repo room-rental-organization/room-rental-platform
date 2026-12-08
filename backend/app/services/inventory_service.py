@@ -780,6 +780,8 @@ class InventoryService:
         state = RoomRentalState(
             as_of_date=today,
             listing_status=row["listing_status"],
+            listing_room_type=row["listing_room_type"],
+            listing_monthly_rent=row["listing_monthly_rent"],
             active_vacancy=vacancy,
             current_occupancy=True if row["ongoing_occupancy"] else False if occupancy_known else None,
             future_occupancy=True if row["future_occupancy"] else False if occupancy_known else None,

@@ -17,6 +17,7 @@ import type { Listing } from "../types/listing";
 import "./AssistantWidget.css";
 
 type AssistantWidgetProps = {
+  placement?: "header" | "floating";
   accessToken: string;
   onNavigate: (path: string) => void;
   role: AssistantRole;
@@ -109,7 +110,7 @@ function ListingResultCard({
         <p>
           {areaName} · {listing.address}
         </p>
-        <p>Available {formatAvailability(listing.date_available)}</p>
+        <p>Advertised from {formatAvailability(listing.date_available)}</p>
         {listing.amenities.length > 0 && (
           <p>Amenities: {listing.amenities.join(", ")}</p>
         )}
@@ -285,6 +286,7 @@ export default function AssistantWidget({
   accessToken,
   onNavigate,
   role,
+  placement = "floating",
 }: AssistantWidgetProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [conversations, setConversations] = useState<AssistantConversation[]>(
@@ -300,6 +302,22 @@ export default function AssistantWidget({
   const [error, setError] = useState<string | null>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
   const conversationIdsRef = useRef<number[]>([]);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (isOpen && !dialog.current?.open) {
+      dialog.current?.showModal();
+      closeButton.current?.focus();
+    }
+  }, [isOpen]);
+
+  function closeAssistant() {
+    dialog.current?.close();
+    setIsOpen(false);
+    launcher.current?.focus();
+  }
 
   useEffect(() => {
     if (!isOpen) {
@@ -496,23 +514,23 @@ export default function AssistantWidget({
 
   return (
     <>
-      {!isOpen && (
-        <button
+      <button
+          ref={launcher}
           aria-label="Open AI assistant"
-          className="assistant-launcher"
+          aria-haspopup="dialog"
+          className={placement === "header" ? "secondary-button assistant-header-launcher" : "assistant-launcher"}
           onClick={() => setIsOpen(true)}
           type="button"
         >
           <span aria-hidden="true">✦</span>
           <span>AI assistant</span>
         </button>
-      )}
       {isOpen && (
-        <section
+        <dialog
+          ref={dialog}
           aria-label="AI assistant"
-          aria-modal="false"
           className="assistant-panel"
-          role="dialog"
+          onCancel={(event) => { event.preventDefault(); closeAssistant(); }}
         >
           <header className="assistant-header">
             <div>
@@ -520,9 +538,10 @@ export default function AssistantWidget({
               <h2>{role === "tenant" ? "Find a room" : "Create a listing"}</h2>
             </div>
             <button
+              ref={closeButton}
               aria-label="Close AI assistant"
               className="assistant-close-button"
-              onClick={() => setIsOpen(false)}
+              onClick={closeAssistant}
               type="button"
             >
               ×
@@ -698,7 +717,7 @@ export default function AssistantWidget({
               </form>
             </div>
           </div>
-        </section>
+        </dialog>
       )}
     </>
   );

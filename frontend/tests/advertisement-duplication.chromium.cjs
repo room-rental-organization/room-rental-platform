@@ -246,6 +246,7 @@ async function run() {
     }
   });
   await send("Page.enable");
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Runtime.enable");
   await send("Fetch.enable", { patterns: [{ urlPattern: "http*" }] });
 
@@ -324,6 +325,7 @@ async function run() {
     await edit(pick, "201", "HTMLSelectElement");
     await until("!document.querySelector('.advertisement-source button').disabled", "source selection enabled");
     await evaluate("document.querySelector('.advertisement-source button').focus()");
+    await until("document.querySelector('.advertisement-source button') === document.activeElement", "source action has focus");
     await enter();
     await has("Suggestions are editable");
     await until(lookup(title) + " === document.activeElement", "title receives keyboard focus");
@@ -344,6 +346,7 @@ async function run() {
   await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-a')");
   await navigate("/landlord/properties/11");
   await has("Garden room");
+  await click(".inventory-room-card:first-child summary", "More room actions");
   await click(".inventory-room-card:first-child a", "Duplicate Advertisement Details");
   await until("location.pathname === " + JSON.stringify(duplicate(101)), "room-first entry");
   await until(lookup(pick) + "?.options.length === 3", "owned active and draft sources only");

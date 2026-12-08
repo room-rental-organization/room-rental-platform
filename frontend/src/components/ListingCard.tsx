@@ -1,73 +1,50 @@
 import { useState } from "react";
 import type { Listing } from "../types/listing";
+import { accommodationDate, roomTypeLabel } from "./accommodationPresentation";
 import AppLink from "./AppLink";
 
 export type { Listing, ListingPhoto } from "../types/listing";
 
-type ListingCardProps = {
+const currency = new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", maximumFractionDigits: 2 });
+
+export default function ListingCard({ listing, onNavigate, isSaved, saving, onToggleSave, returnTo }: {
   listing: Listing;
   onNavigate: (path: string) => void;
-};
-
-export default function ListingCard({ listing, onNavigate }: ListingCardProps) {
+  isSaved?: boolean;
+  saving?: boolean;
+  onToggleSave?: () => void;
+  returnTo?: string;
+}) {
   const [imageFailed, setImageFailed] = useState(false);
-  const roomType = listing.room_type.replaceAll("_", " ");
+  const date = accommodationDate(listing.date_available);
   const amount = Number(listing.monthly_rent);
-  const rent = Number.isFinite(amount)
-    ? new Intl.NumberFormat("en-ZA", {
-        style: "currency",
-        currency: "ZAR",
-        maximumFractionDigits: 2,
-      }).format(amount)
-    : "Rent unavailable";
-  const date = new Date(`${listing.date_available}T00:00:00`);
-  const available = Number.isNaN(date.getTime()) ? "Ask about availability" : `Available ${new Intl.DateTimeFormat("en-ZA", { day: "numeric", month: "short", year: "numeric" }).format(date)}`;
+  const deposit = listing.deposit_amount == null ? null : Number(listing.deposit_amount);
+  const href = "/listings/" + listing.listing_id + (returnTo && returnTo !== "/" ? "?browse=" + encodeURIComponent(returnTo) : "");
   return (
-    <article className="room-card" aria-labelledby={`listing-${listing.listing_id}`}>
-      <AppLink
-        className="room-card-image"
-        href={`/listings/${listing.listing_id}`}
-        onNavigate={onNavigate}
-        aria-label={`View ${listing.title}`}
-      >
-        {listing.photos[0] && !imageFailed ? (
-          <img
-            alt={`Room interior for ${listing.title}`}
-            src={listing.photos[0].url}
-            loading="lazy"
-            onError={() => setImageFailed(true)}
-          />
-        ) : (
-          <div className="room-photo-placeholder">
-            <span aria-hidden="true">&#8962;</span>
-            <small>Your next space</small>
-          </div>
-        )}
-        <span className="room-type-badge">{roomType}</span>
-      </AppLink>
+    <article className="room-card" aria-labelledby={"listing-" + listing.listing_id}>
+      <div className="room-card-media">
+        <AppLink className="room-card-image" href={href} onNavigate={onNavigate} aria-label={"View " + listing.title}>
+          {listing.photos[0] && !imageFailed
+            ? <img alt={"Room interior for " + listing.title} src={listing.photos[0].url} loading="lazy" decoding="async" onError={() => setImageFailed(true)} />
+            : <div className="room-photo-placeholder"><small>No photo available</small></div>}
+        </AppLink>
+        {onToggleSave && <button type="button" className="room-card-save"
+          aria-label={(isSaved ? "Remove saved room: " : "Save room: ") + listing.title}
+          aria-pressed={Boolean(isSaved)} disabled={saving} onClick={onToggleSave}>{isSaved ? "Saved" : "Save"}</button>}
+      </div>
       <div className="room-card-body">
-        <p className="room-card-location">{listing.area_name ?? listing.address}</p>
-        <h2 id={`listing-${listing.listing_id}`}>
-          <AppLink href={`/listings/${listing.listing_id}`} onNavigate={onNavigate}>
-            {listing.title}
-          </AppLink>
-        </h2>
-        <p className="room-card-description">{listing.description}</p>
-        <div className="room-amenities" aria-label="Amenities">
-          {listing.amenities.slice(0, 3).map(amenity => <span key={amenity}>{amenity}</span>)}
+        <p className="room-card-location">{listing.area_name || "Area not provided"} &middot; {roomTypeLabel(listing.room_type)}</p>
+        <h3 id={"listing-" + listing.listing_id}><AppLink href={href} onNavigate={onNavigate}>{listing.title}</AppLink></h3>
+        <p className="room-card-rent"><strong>{Number.isFinite(amount) ? currency.format(amount) : "Rent unavailable"}</strong>{Number.isFinite(amount) && " / month"}</p>
+        <p className="room-card-availability">{date ? "Advertised from " + date : "Ask about availability"}
+          {deposit !== null && Number.isFinite(deposit) && <> · {currency.format(deposit)} deposit</>}</p>
+        {listing.amenities.length > 0 && <div className="room-amenities" aria-label="Amenities">
+          {listing.amenities.slice(0, 3).map((amenity) => <span key={amenity}>{amenity}</span>)}
           {listing.amenities.length > 3 && <span>+{listing.amenities.length - 3}</span>}
-        </div>
-        <p className="room-card-availability">{available}</p>
-        <div className="room-card-bottom">
-          <p><strong>{rent}</strong><span> / month</span></p>
-          <AppLink
-            href={`/listings/${listing.listing_id}`}
-            onNavigate={onNavigate}
-            aria-label={`View details for ${listing.title}`}
-          >
-            View room &#8599;
-          </AppLink>
-        </div>
+        </div>}
+        <AppLink className="room-card-action" href={href} onNavigate={onNavigate} aria-label={"View details for " + listing.title}>
+          View room and enquire <span aria-hidden="true">&rarr;</span>
+        </AppLink>
       </div>
     </article>
   );

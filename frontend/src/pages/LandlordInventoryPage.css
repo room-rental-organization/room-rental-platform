@@ -516,6 +516,32 @@
   min-height: 44px;
 }
 
+.property-address {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.property-address p {
+  margin: 0;
+}
+
+.property-address > button,
+.property-address > div > button {
+  justify-self: start;
+  min-height: 44px;
+}
+
+.bulk-generator > .workspace-disclosure,
+.bulk-room-row > .workspace-disclosure {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.inventory-bulk .draft-checkbox input {
+  min-height: 0;
+}
+
 .bulk-generator legend {
   font-size: 1.05rem;
   font-weight: 750;

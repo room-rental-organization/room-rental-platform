@@ -1,0 +1,90 @@
+.accommodation-market, .accommodation-detail {
+  --accommodation-green: #185640;
+  --accommodation-ink: #17332b;
+  --accommodation-neutral: #f6f7f4;
+  --accommodation-line: #dce4dd;
+  background: var(--accommodation-neutral) !important;
+  color: var(--accommodation-ink);
+  min-height: 100dvh;
+  padding: 0 clamp(12px, 3vw, 32px) 24px !important;
+}
+.market-content, .accommodation-detail > article { max-width: 1220px; margin: 0 auto; }
+.market-topbar { min-height: 64px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 0; border-bottom: 1px solid var(--accommodation-line); }
+.market-topbar nav, .market-topbar nav a { display: inline-flex; align-items: center; gap: 10px; }
+.market-topbar nav a { min-height: 44px; font-weight: 650; text-decoration: none; }
+.market-topbar nav .primary-button { width: auto; padding: 8px 12px; background: var(--accommodation-green); color: white; }
+.market-title { margin: 20px 0 14px; }
+.market-title h1 { font-size: clamp(26px, 4vw, 40px); margin: 0; line-height: 1.1; }
+.market-title p { margin: 6px 0 0; color: #53665e; }
+.accommodation-market .discovery-search { margin-bottom: 16px; border-radius: 12px; box-shadow: none; }
+.accommodation-market .search-primary { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto auto; gap: 12px; padding: 14px; align-items: end; }
+.accommodation-market .search-primary .primary-button { width: auto; min-height: 44px; padding: 8px 12px; background: var(--accommodation-green); }
+.accommodation-market .search-primary .filter-toggle { margin: 0; background: white; color: var(--accommodation-green); border: 1px solid #91a49a; }
+.accommodation-market .search-primary input, .accommodation-market .search-primary select { border: 1px solid #a9b8ae; background: white; padding-inline: 8px; }
+.accommodation-market .search-primary .search-location input { margin-top: 0; }
+.accommodation-market .search-advanced { padding: 14px; }
+.accommodation-market .search-advanced-grid { gap: 10px; }
+.accommodation-market .amenity-picker { font-weight: 650; }
+.accommodation-market .results-toolbar { margin: 16px 0 10px; gap: 10px; display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; }
+.accommodation-market .results-toolbar h2 { font-size: clamp(20px, 2.5vw, 26px); margin: 0; }
+.accommodation-market .results-toolbar p { margin: 3px 0 0; }
+.market-results { display: grid; gap: 16px; }
+.market-results[data-map] { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: start; }
+.market-map { min-width: 0; position: sticky; top: 12px; background: white; border: 1px solid var(--accommodation-line); border-radius: 12px; padding: 10px; }
+.accommodation-market .room-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 14px; padding: 0; margin: 0; list-style: none; }
+.accommodation-market .room-card { border-radius: 12px; box-shadow: none; transition: none; }
+.accommodation-market .room-card:hover { transform: none; box-shadow: none; }
+.room-card-media { position: relative; }
+.accommodation-market .room-card-image { height: auto; aspect-ratio: 16 / 9; }
+.accommodation-market .room-photo-placeholder { background: #e8eee8; color: #53665e; }
+.room-card-save { position: absolute; top: 7px; right: 7px; min-height: 44px; padding: 6px 11px; background: white; border: 1px solid #a9b8ae; border-radius: 9px; color: var(--accommodation-green); font-weight: 700; }
+.room-card-save[aria-pressed="true"] { background: #e6f1e9; }
+.accommodation-market .room-card-body { padding: 13px; overflow-wrap: anywhere; }
+.accommodation-market .room-card-location { letter-spacing: 0; text-transform: none; font-weight: 620; font-size: 13px; }
+.accommodation-market .room-card h3 { font-size: 17px; margin: 2px 0 6px; }
+.accommodation-market .room-card h3 a { color: inherit; text-decoration: none; }
+.room-card-rent { margin: 0; color: #3f554c; }
+.room-card-rent strong { color: var(--accommodation-ink); font-size: 19px; }
+.accommodation-market .room-card-availability { margin: 5px 0; font-size: 13px; }
+.room-card-action { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; color: var(--accommodation-green); font-weight: 700; }
+.market-more { text-align: center; margin: 18px 0; }
+.market-footer { margin-top: 24px; padding: 14px 0; border-top: 1px solid var(--accommodation-line); }
+.market-footer a { color: var(--accommodation-green); }
+.tenant-feedback { padding: 12px; border: 1px solid #dce4dd; border-radius: 10px; background: white; color: #17332b; }
+.tenant-feedback button { margin-inline-start: 6px; }
+.accommodation-detail > article { padding-top: 14px; }
+.accommodation-detail .detail-leading { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: clamp(14px, 3vw, 28px); margin-top: 16px; }
+.detail-summary, .detail-data-panel { border: 1px solid var(--accommodation-line); background: white; padding: clamp(12px, 2vw, 20px); border-radius: 12px; }
+.detail-summary h1 { margin: 3px 0 10px; font-size: clamp(23px, 3vw, 34px); line-height: 1.15; overflow-wrap: anywhere; }
+.detail-room-kind { margin: 0; font-size: 13px; font-weight: 700; color: #53665e; }
+.detail-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 12px 0; }
+.detail-facts dt { color: #53665e; font-size: 13px; }
+.detail-facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.detail-actions { display: flex; flex-direction: column; gap: 8px; }
+.detail-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.detail-gallery img, .detail-no-photo { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 10px; }
+.detail-gallery img:first-child, .detail-no-photo { grid-column: 1 / -1; }
+.detail-no-photo { display: grid; place-items: center; background: #e8eee8; color: #53665e; }
+.detail-more { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 14px; margin-top: 16px; }
+.detail-more h2 { font-size: 18px; margin: 0 0 8px; }
+.detail-data-panel + .detail-data-panel { margin-top: 12px; }
+.detail-safety { margin-top: 12px; }
+.detail-safety summary { cursor: pointer; font-weight: 700; min-height: 44px; }
+.detail-safety button { margin: 4px 6px 4px 0; }
+.tenant-workspace .market-topbar, .tenant-workspace .tenant-account-extras { display: none; }
+.tenant-workspace .accommodation-market, .tenant-workspace .accommodation-detail { min-height: auto; padding: 0 !important; }
+@media (max-width: 960px) {
+  .accommodation-market .search-primary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .accommodation-market .search-location { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .market-results[data-map], .accommodation-detail .detail-leading, .detail-more { grid-template-columns: minmax(0, 1fr); }
+  .market-map { position: static; grid-row: 1; }
+  .accommodation-market .search-advanced-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .detail-summary { grid-row: 1; }
+}
+@media (max-width: 420px) {
+  .accommodation-market .room-grid { grid-template-columns: minmax(0, 1fr); }
+  .market-details-nav, .market-topbar nav { font-size: 14px; }
+  .accommodation-market .search-advanced-grid { grid-template-columns: minmax(0, 1fr); }
+}

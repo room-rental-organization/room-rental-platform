@@ -124,6 +124,9 @@ def test_explicit_link_preserves_listing_and_records_audited_version(api, invent
     detail = api.get(f"{SPACES}/{space}", headers=auth()).json()
     assert {key: detail[key] for key in result.json()} == result.json()
     assert detail["rental_state"]["listing_status"] == "closed"
+    assert detail["rental_state"]["listing_room_type"] == "single_room"
+    assert detail["rental_state"]["listing_monthly_rent"] == "2400.00"
+    assert api.get(f"{SPACES}/{space}", headers=auth(2)).status_code == 404
     assert link(api, space, listing, version=None).status_code == 428
     assert link(api, space, listing, version='"1"').status_code == 412
     assert link(api, space, listing, version='"2"').status_code == 409
@@ -234,8 +237,21 @@ def test_reviewed_advertisement_values_create_an_independent_draft(api, inventor
 
 
 def test_opt_in_creation_remains_draft_and_public_contract_unchanged(api, inventory_engine):
-    parent = post_property(api)
-    space = create_space(api, parent)
+    private_address = "27 Synthetic Lane, Parkview, Johannesburg"
+    parent = post_property(api, private_address=private_address)
+    declarations = []
+    for prefix, reference, count in (("Sharing Room", "sh", 5), ("Single Room", "sg", 3)):
+        for index in range(1, count + 1):
+            room = space_input(name=f"{prefix} {index:02}", space_key=f"{reference}-{index:02}")
+            room.pop("confirmed")
+            declarations.append(room)
+    batch_path = f"{PROPERTIES}/{parent}/rentable-spaces/bulk"
+    registered = api.post(batch_path, json={"confirmed": True, "rooms": declarations}, headers=auth())
+    assert registered.status_code == 201, registered.text
+    rooms = registered.json()["rooms"]
+    assert len({room["rentable_space_id"] for room in rooms}) == 8
+    assert all(room["listing_id"] is None for room in rooms)
+    space = next(room["rentable_space_id"] for room in rooms if room["space_key"] == "sg-02")
     listing = create_advert(api, rentable_space_id=space)
     legacy = create_advert(api)
     assert api.post(LISTINGS_API, json=listing_input(rentable_space_id=space), headers=auth()).status_code == 409
@@ -257,11 +273,21 @@ def test_opt_in_creation_remains_draft_and_public_contract_unchanged(api, invent
 
     public = api.get(LISTINGS_API).json()
     assert len(public) == 1 and public[0]["listing_id"] == listing
-    for body in (public, api.get("/api/v1/users/me/listings", headers=auth()).json()):
-        assert not any(
-            {"property_id", "rentable_space_id", "private_address", "space_key", "landlord_id"} & row.keys()
-            for row in body
-        )
+    public_detail = api.get(f"{LISTINGS_API}/{listing}").json()
+    private_keys = {
+        "property_id", "rentable_space_id", "private_address", "space_key", "landlord_id",
+        "active_managed_spaces", "spaces_with_open_vacancies", "spaces_with_current_occupancies",
+    }
+    for row in (public[0], public_detail, *api.get("/api/v1/users/me/listings", headers=auth()).json()):
+        assert not private_keys.intersection(row)
+        assert private_address not in str(row)
+    summary = api.get(f"{PROPERTIES}/{parent}/summary", headers=auth()).json()
+    assert summary["active_managed_spaces"] == 8
+    assert summary["linked_spaces"] == 1
+    assert summary["unlinked_spaces"] == 7
+    assert summary["spaces_with_open_vacancies"] == summary["spaces_with_current_occupancies"] == 0
+    with Session(inventory_engine) as db:
+        assert db.scalar(select(func.count()).select_from(NotificationOutboxEvent)) == 0
     assert api.patch(f"{LISTINGS_API}/{legacy}", json={"rentable_space_id": space}, headers=auth()).status_code == 422
 
 

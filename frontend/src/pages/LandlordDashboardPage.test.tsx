@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import RentalInterestNotificationsPanel from "../components/RentalInterestNotificationsPanel";
 import LandlordDashboardPage from "./LandlordDashboardPage";
+import LandlordWorkspace, { workspaceSection } from "../components/LandlordWorkspace";
 
 describe("landlord dashboard overview", () => {
-  it("prioritizes vacancy workflows and uses existing account and lead actions", () => {
+  it("prioritizes work and displays independent loading states without fabricated totals", () => {
     const markup = renderToStaticMarkup(
       <LandlordDashboardPage
         accessToken="landlord-token"
@@ -23,45 +24,29 @@ describe("landlord dashboard overview", () => {
       />,
     );
 
-    expect(markup).toContain("Vacancy overview");
+    expect(markup).toContain("Needs attention");
     expect(markup).toContain("Open vacancies");
-    expect(markup).toContain("Upcoming availability");
-    expect(markup).toContain("Create and manage vacancies");
-    expect(markup).toContain("Go to vacancies");
-    expect(markup).not.toContain("Choose an active room without an upcoming");
-    expect(markup).toContain("Potential tenants");
-    expect(markup).toContain("Enquiry pipeline");
-    expect(markup).toContain("Verification status");
-    expect(markup).toContain("Subscription, payment, and renewal records");
-    expect(markup).toContain("WORKSPACE");
-    expect(markup).toContain("TENANT PIPELINE");
-    expect(markup).toContain("BUSINESS");
-    expect(markup).toContain('aria-label="My Properties"');
+    expect(markup).toContain("Loading enquiries");
+    expect(markup).toContain("Loading managed space usage");
     expect(markup).toContain('href="/landlord/properties"');
-    expect(markup).toContain('aria-label="Rooms"');
-    expect(markup).toContain('aria-label="Vacancies"');
-    expect(markup).toContain('aria-label="Enquiries"');
-    expect(markup).toContain('aria-label="Leads &amp; Rentals"');
-    expect(markup).toContain('aria-label="Messages"');
-    expect(markup).toContain('aria-label="Future Tenant Interest"');
-    expect(markup).toContain('aria-label="Performance"');
-    expect(markup).toContain('aria-label="Trust &amp; Verification"');
-    expect(markup).toContain('aria-label="Account &amp; Settings"');
-    expect(markup).not.toContain("Inquiries");
-    const navigation =
-      markup.match(
-        /<nav aria-label="Dashboard sections"[\s\S]*?<\/nav>/,
-      )?.[0] ?? "";
-    const navigationIcons = Array.from(
-      navigation.matchAll(/<span aria-hidden="true">([^<]+)<\/span>/g),
-      (match) => match[1],
+    expect(markup).toContain('href="/landlord/properties/review"');
+    expect(markup).not.toContain('id="notification-preferences-heading"');
+    expect(markup).not.toContain('class="workspace-metric">0<');
+  });
+
+  it("keeps five primary destinations and resolves existing subroutes", () => {
+    const markup = renderToStaticMarkup(
+      <LandlordWorkspace pathname="/conversations" search="?view=settings" hash="" name="Fixture"
+        onNavigate={vi.fn()} onSignOut={vi.fn()}><main>Communication settings</main></LandlordWorkspace>,
     );
-    expect(navigationIcons).toHaveLength(11);
-    expect(new Set(navigationIcons).size).toBe(navigationIcons.length);
-    expect(markup).not.toContain(
-      'id="landlord-performance-analytics-heading"',
-    );
-    expect(markup).not.toContain("Total listings");
+    const primary = markup.match(/<nav aria-label="Landlord workspace"[\s\S]*?<\/nav>/)?.[0] ?? "";
+    expect(Array.from(primary.matchAll(/aria-label="([^"]+)"/g), (match) => match[1])).toEqual([
+      "Landlord workspace", "Overview", "Properties", "Tenants", "Messages", "More",
+    ]);
+    expect(workspaceSection("/landlord/rooms/drafts/24", "", "")).toBe("properties");
+    expect(workspaceSection("/landlord", "", "#matches")).toBe("tenants");
+    expect(workspaceSection("/conversations", "?conversation_id=12", "")).toBe("messages");
+    expect(workspaceSection("/landlord/trust", "", "")).toBe("more");
   });
 
   it("labels the dashboard notification feed accurately", () => {

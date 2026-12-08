@@ -401,7 +401,7 @@ export default function NotificationPreferencesPanel({
         Saved-search alerts also require opting in on each saved search.
         Conversation messaging is managed separately.{" "}
         <AppLink
-          href="/conversations"
+          href="/conversations?view=settings"
           onNavigate={onNavigate}
         >
           Manage WhatsApp relay settings

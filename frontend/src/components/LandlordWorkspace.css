@@ -1,0 +1,117 @@
+/* Semantic tokens are scoped to the landlord workspace during rollout. */
+.landlord-workspace {
+  --workspace-primary: #185640;
+  --workspace-heading: #17332b;
+  --workspace-canvas: #f6f7f4;
+  --workspace-surface: #fff;
+  --workspace-text: #233831;
+  --workspace-muted: #53665e;
+  --workspace-border: #dce4dd;
+  --workspace-selected: #e6f1e9;
+  --workspace-warning: #79510c;
+  --workspace-danger: #982d2d;
+  --workspace-focus: #995d14;
+  --workspace-radius: 12px;
+  --workspace-gap: clamp(14px, 2.4vw, 28px);
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  color: var(--workspace-text);
+  background: var(--workspace-canvas);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+.landlord-workspace[data-collapsed] { grid-template-columns: 76px minmax(0, 1fr); }
+.landlord-workspace :focus-visible { outline-color: var(--workspace-focus); }
+.workspace-skip { position: fixed; z-index: 50; top: 8px; left: 12px; transform: translateY(-150%); padding: 8px 12px; background: white; color: #17332b; }
+.workspace-skip:focus { transform: none; }
+.workspace-rail { position: sticky; top: 0; align-self: start; height: 100dvh; padding: 16px 12px; background: var(--workspace-surface); border-right: 1px solid var(--workspace-border); }
+.workspace-brand { display: flex; gap: 9px; align-items: center; min-height: 44px; color: var(--workspace-heading); text-decoration: none; white-space: nowrap; }
+.workspace-brand > span { display: grid; place-items: center; min-width: 36px; height: 36px; border-radius: 10px; background: var(--workspace-primary); color: #fff; font-weight: 800; }
+.workspace-collapse { margin: 18px 0 8px; min-height: 44px; min-width: 44px; color: var(--workspace-primary); background: white; border: 1px solid var(--workspace-border); border-radius: 8px; }
+.workspace-rail nav { display: grid; gap: 4px; }
+.workspace-rail nav a { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 7px 10px; border-radius: 9px; color: var(--workspace-text); text-decoration: none; font-weight: 650; }
+.workspace-rail nav a:hover, .workspace-rail nav a[aria-current] { color: var(--workspace-primary); background: var(--workspace-selected); }
+.workspace-nav-icon { font-size: 19px; min-width: 20px; text-align: center; }
+.landlord-workspace[data-collapsed] .workspace-nav-label, .landlord-workspace[data-collapsed] .workspace-brand strong { display: none; }
+.workspace-stage { min-width: 0; }
+.workspace-topbar { min-height: 60px; padding: 8px var(--workspace-gap); display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--workspace-surface); border-bottom: 1px solid var(--workspace-border); }
+.workspace-current { font-weight: 750; color: var(--workspace-heading); }
+.workspace-tools { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.workspace-account { position: relative; min-width: 0; }
+.workspace-account summary { cursor: pointer; padding: 8px; min-height: 44px; display: flex; align-items: center; font-weight: 650; }
+.workspace-account summary::after { content: "⌄"; margin-inline-start: 6px; }
+.workspace-account > div { position: absolute; right: 0; z-index: 5; min-width: 180px; padding: 6px; display: grid; background: white; border: 1px solid var(--workspace-border); border-radius: 10px; box-shadow: 0 10px 30px #17332b16; }
+.workspace-account a, .workspace-account button { text-align: left; padding: 10px; color: var(--workspace-heading); background: transparent; border: 0; text-decoration: none; }
+.workspace-secondary { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 0 var(--workspace-gap); background: var(--workspace-surface); border-bottom: 1px solid var(--workspace-border); }
+.workspace-secondary a { color: var(--workspace-muted); min-height: 44px; display: inline-flex; align-items: center; padding: 0 5px; border-bottom: 3px solid transparent; text-decoration: none; }
+.workspace-secondary a[aria-current] { color: var(--workspace-heading); border-color: var(--workspace-primary); font-weight: 750; }
+#workspace-content:focus { outline: none; }
+.landlord-workspace #workspace-content > .landlord-page, .landlord-workspace #workspace-content > .conversations-page, .landlord-workspace #workspace-content > .workspace-verification, .landlord-workspace #workspace-content > .workspace-state {
+  display: block !important; width: auto !important; min-height: 0; margin: 0; max-width: none; padding: var(--workspace-gap) !important; background: transparent !important;
+}
+.landlord-workspace #workspace-content .landlord-dashboard { padding: 0 !important; min-width: 0; max-width: none !important; }
+.workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.workspace-heading > div { min-width: 0; }
+.landlord-workspace .workspace-heading > .primary-button { width: auto; flex: 0 0 auto; display: inline-flex; align-items: center; text-decoration: none; }
+.workspace-heading h1 { margin: 0; font-size: clamp(24px, 3vw, 35px); line-height: 1.15; color: var(--workspace-heading, #17332b); }
+.workspace-heading p { margin: 5px 0 0; color: var(--workspace-muted, #53665e); }
+.landlord-workspace .primary-button { background: var(--workspace-primary); border-color: var(--workspace-primary); }
+.workspace-overview { display: grid; gap: 14px; }
+.workspace-overview .managed-space-usage { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 10px; margin: 0; padding: 16px; }
+.workspace-overview .managed-space-usage > :is(.workspace-disclosure, .inventory-feedback) { grid-column: 1 / -1; }
+.workspace-overview .managed-space-usage .workspace-metric { line-height: 1.05; }
+.workspace-overview .managed-space-usage .inventory-section-title { font-size: 17px; line-height: 1.35; }
+.workspace-overview .managed-space-usage .inventory-section-heading { margin-bottom: 4px; }
+.workspace-overview .managed-space-usage .workspace-disclosure { margin-top: 2px; }
+.workspace-overview .managed-space-usage .workspace-disclosure > summary { min-height: 36px; }
+.workspace-overview .workspace-card .inventory-section-heading { align-items: center; margin-bottom: 5px; }
+.workspace-overview-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; align-items: start; }
+.workspace-card { padding: 16px; background: white; border: 1px solid var(--workspace-border, #dce4dd); border-radius: var(--workspace-radius, 12px); }
+.workspace-card h2 { font-size: 17px; margin: 0 0 7px; }
+.workspace-metric { display: block; margin: 0; font-size: 28px; font-weight: 780; }
+.workspace-queue, .workspace-destination-list { margin: 0; padding: 0; list-style: none; }
+.workspace-queue li + li, .workspace-destination-list li + li { border-top: 1px solid var(--workspace-border); }
+.workspace-queue button, .workspace-queue a, .workspace-destination-list a { display: flex; justify-content: space-between; gap: 12px; min-height: 44px; align-items: center; width: 100%; padding: 8px 0; color: var(--workspace-primary); text-decoration: none; background: transparent; border: 0; font-weight: 700; text-align: left; }
+.landlord-workspace [data-view="enquiries"] .landlord-dashboard-grid,
+.landlord-workspace [data-view="listings"] .landlord-dashboard-grid,
+.landlord-workspace [data-view="editor"] .landlord-dashboard-grid { display: block; }
+.landlord-workspace .workspace-disclosure { margin-top: 14px; }
+.workspace-disclosure > summary { cursor: pointer; font-weight: 700; padding: 7px 0; min-height: 44px; }
+.workspace-lead-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.workspace-record-detail { border-left: 3px solid var(--workspace-primary); margin-top: 12px; padding: 2px 12px; }
+.workspace-filter { display: grid; gap: 5px; max-width: 28rem; font-weight: 650; margin-bottom: 12px; }
+.workspace-filter input { min-width: 0; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid #9daf9f; border-radius: 8px; background: white; }
+.workspace-area-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.workspace-area-options button { text-align: left; min-height: 44px; }
+.workspace-checklist { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.workspace-checklist button[aria-pressed="true"] { background: #e6f1e9; color: #185640; }
+.conversation-back-inbox { display: none; }
+.landlord-workspace .conversations-header { margin-bottom: 12px; }
+.landlord-workspace .conversations-header .intro { margin-bottom: 0; }
+.landlord-workspace .conversations-header .eyebrow { display: none; }
+.workspace-lead-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+@media (max-width: 767px) {
+  .conversations-layout[data-thread-open="true"] > .conversation-list-panel { display: none; }
+  .conversations-layout:not([data-thread-open]) > .conversation-message-panel { display: none; }
+  .landlord-workspace .conversation-message-panel { min-height: 0; }
+  .landlord-workspace .conversation-message-list { min-height: 135px; max-height: 38dvh; }
+  .conversation-back-inbox { display: inline-flex; align-items: center; min-height: 44px; color: #185640; font-weight: 650; }
+}
+@media (max-width: 900px) {
+  .landlord-workspace, .landlord-workspace[data-collapsed] { display: flex; flex-direction: column; }
+  .workspace-rail { order: 2; position: sticky; top: auto; bottom: 0; z-index: 4; align-self: stretch; height: auto; padding: 4px 3px max(4px, env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--workspace-border); }
+  .workspace-stage { flex: 1; }
+  .workspace-rail .workspace-brand, .workspace-rail .workspace-collapse { display: none; }
+  .workspace-rail nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+  .workspace-rail nav a { flex-direction: column; justify-content: center; min-height: 48px; gap: 0; padding: 1px; font-size: 10px; }
+  .landlord-workspace[data-collapsed] .workspace-nav-label { display: inline; }
+  .workspace-account summary { max-width: 8rem; overflow-wrap: anywhere; }
+  .workspace-heading { flex-wrap: wrap; align-items: flex-start; }
+  .workspace-secondary { gap: 0 7px; font-size: 13px; }
+}
+@media (max-width: 540px) {
+  .workspace-overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace-overview .managed-space-usage { grid-column: 1 / -1; }
+  .workspace-overview-stats > .workspace-card { min-height: 76px; padding: 12px; }
+  .workspace-overview-stats > .workspace-card h2 { font-size: 14px; }
+}

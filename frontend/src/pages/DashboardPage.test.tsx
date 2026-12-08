@@ -26,7 +26,7 @@ describe("tenant dashboard", () => {
 
     expect(markup).toContain("Welcome back, Taylor.");
     expect(markup).toContain("Loading your rental profile status");
-    expect(markup).toContain("My rental activity");
+    expect(markup).toContain("View my matches");
     expect(markup).toContain("Saved accommodation");
     expect(markup).toContain("Recent updates");
     expect(markup).toContain("View notification history");

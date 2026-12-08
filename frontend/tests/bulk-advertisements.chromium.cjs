@@ -268,6 +268,7 @@ async function run() {
     }
   });
   await send("Page.enable");
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Runtime.enable");
   await send("Fetch.enable", { patterns: [{ urlPattern: "http*" }] });
 
@@ -413,7 +414,8 @@ async function run() {
   await has("Customise rooms");
   await click(wizard + " button", "Review advertisement drafts");
   await has("Check the rooms with highlighted details");
-  assert.equal(await evaluate(lookup("#draft-room-103-address") + ".value"), "");
+  assert.equal(await evaluate(lookup("#draft-room-103-address") + ".value"), "Parkview");
+  assert.equal(await evaluate(lookup("#draft-room-103-area_id") + ".value"), String(property.area_id));
   assert.ok(!(await evaluate("document.body.innerText")).includes(source.address));
   assert.ok(!(await evaluate("document.body.innerText")).includes(property.private_address));
   await commonFields();

@@ -49,6 +49,8 @@ def test_independent_room_states_match_property_and_portfolio_summaries(api, inv
     assert states[0] == {
         "as_of_date": today.isoformat(),
         "listing_status": "active",
+        "listing_room_type": "single_room",
+        "listing_monthly_rent": "2400.00",
         "active_vacancy": {
             "vacancy_id": upcoming_id, "status": "upcoming",
             "availability_date": (today + timedelta(days=10)).isoformat(),
@@ -74,6 +76,8 @@ def test_independent_room_states_match_property_and_portfolio_summaries(api, inv
     assert states[5]["reconciliation_reasons"] == ["archived_room_with_activity"]
     assert items[5]["archived_at"] is not None
     assert states[6]["listing_status"] is None
+    assert states[6]["listing_room_type"] is None
+    assert states[6]["listing_monthly_rent"] is None
     assert states[6]["active_vacancy"] is None
     assert states[6]["current_occupancy"] is None
     assert states[6]["future_occupancy"] is None
@@ -100,7 +104,7 @@ def test_independent_room_states_match_property_and_portfolio_summaries(api, inv
         assert detail.json() == item
         assert detail.headers["etag"] == f'"{item["row_version"]}"'
         assert detail.headers["cache-control"] == "private, no-store"
-    for term in ("tenant_id", "occupancy_id", "move_in_date", "move_out_date", "phone", "evidence", "monthly_rent"):
+    for term in ("tenant_id", "occupancy_id", "move_in_date", "move_out_date", "phone", "evidence", '"monthly_rent"'):
         assert term not in response.text
 
 
@@ -156,6 +160,8 @@ def test_owner_and_role_guards_and_inconsistent_foreign_listing_do_not_leak(api,
     state = api.get(f"{SPACES}/{room}", headers=auth()).json()
     assert state["listing_id"] is None
     assert state["rental_state"]["listing_status"] is None
+    assert state["rental_state"]["listing_room_type"] is None
+    assert state["rental_state"]["listing_monthly_rent"] is None
     assert state["rental_state"]["active_vacancy"] is None
     assert state["rental_state"]["current_occupancy"] is None
     assert state["rental_state"]["reconciliation_reasons"] == ["listing_ownership_mismatch"]
@@ -192,7 +198,8 @@ def test_page_scope_query_count_and_offline_postgresql_compilation(api, inventor
             assert "LEFT OUTER JOIN vacancies" in sql
             assert "listings.landlord_id = rentable_spaces.landlord_id" in sql
             assert "move_out_date >" in sql
-            assert "tenant_id" not in sql and "monthly_rent" not in sql
+            assert "listings.monthly_rent AS listing_monthly_rent" in sql
+            assert "tenant_id" not in sql and "vacancies.monthly_rent" not in sql and "occupancies.monthly_rent" not in sql
 
             page = service.list_spaces(1, limit=100, cursor=spaces[0])
             assert [item.rentable_space_id for item in page.items] == spaces[1:]

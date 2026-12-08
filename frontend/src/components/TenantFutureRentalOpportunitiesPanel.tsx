@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import {
   getAmenities,
@@ -8,7 +8,8 @@ import {
   type RentalInterest,
   type RentalInterestStatus,
 } from "../api";
-import type { Amenity } from "../types/listing";
+import { useInventoryQuery } from "../pages/useInventoryQuery";
+import { roomTypeLabel } from "./accommodationPresentation";
 import RentalInterestRegistrationForm from "./RentalInterestRegistrationForm";
 import "./RentalInterestPanels.css";
 
@@ -48,55 +49,18 @@ export default function TenantFutureRentalOpportunitiesPanel({
   onNavigate,
   onRegistered,
 }: TenantFutureRentalOpportunitiesPanelProps) {
-  const [opportunities, setOpportunities] = useState<
-    InterestOpportunity[]
-  >([]);
-  const [amenities, setAmenities] = useState<Amenity[]>([]);
-  const [interests, setInterests] = useState<RentalInterest[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const catalogue = useInventoryQuery(getPublicInterestOpportunities);
+  const amenityRead = useInventoryQuery(getAmenities);
+  const readInterests = useCallback((signal: AbortSignal) => getMyRentalInterests(accessToken, signal), [accessToken]);
+  const registrations = useInventoryQuery(readInterests);
+  const [added, setAdded] = useState<RentalInterest[]>([]);
+  const opportunities = catalogue.result.status === "success" ? catalogue.result.data : [];
+  const amenities = amenityRead.result.status === "success" ? amenityRead.result.data : [];
+  const interests = registrations.result.status === "success" ? [...added, ...registrations.result.data] : added;
+  const isLoading = catalogue.result.status === "loading";
+  const loadFailed = catalogue.result.status === "error";
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [selectedOpportunity, setSelectedOpportunity] =
-    useState<InterestOpportunity | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    setIsLoading(true);
-    setLoadError(null);
-
-    async function load(): Promise<void> {
-      try {
-        const [publicOpportunities, availableAmenities, tenantInterests] =
-          await Promise.all([
-            getPublicInterestOpportunities(),
-            getAmenities(),
-            getMyRentalInterests(accessToken),
-          ]);
-        if (active) {
-          setOpportunities(publicOpportunities);
-          setAmenities(availableAmenities);
-          setInterests(tenantInterests);
-        }
-      } catch (error: unknown) {
-        if (active) {
-          setLoadError(
-            error instanceof Error
-              ? error.message
-              : "Future availability could not be loaded.",
-          );
-        }
-      } finally {
-        if (active) {
-          setIsLoading(false);
-        }
-      }
-    }
-
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [accessToken]);
+  const [selectedOpportunity, setSelectedOpportunity] = useState<InterestOpportunity | null>(null);
 
   function toggleRegistrationForm(
     opportunity: InterestOpportunity,
@@ -131,17 +95,30 @@ export default function TenantFutureRentalOpportunitiesPanel({
           Loading rooms with future availability…
         </p>
       )}
-      {loadError !== null && (
-        <p className="message message-error" role="alert">
-          Future availability could not be loaded: {loadError}
-        </p>
+      {loadFailed && (
+        <div className="tenant-feedback" role="alert">
+          Future availability could not be loaded. <button type="button" className="secondary-button" onClick={catalogue.retry}>Retry opportunities</button>
+        </div>
       )}
+      {amenityRead.result.status === "error" && (
+        <div className="tenant-feedback" role="status">
+          Optional amenity choices are unavailable. You can still register interest.
+          <button type="button" className="secondary-button" onClick={amenityRead.retry}>Retry amenities</button>
+        </div>
+      )}
+      {registrations.result.status === "error" && (
+        <div className="tenant-feedback" role="alert">
+          Your registrations could not be checked. Browse opportunities while this is unavailable.
+          <button type="button" className="secondary-button" onClick={registrations.retry}>Retry my registrations</button>
+        </div>
+      )}
+      {registrations.result.status === "loading" && <p role="status">Checking your registrations...</p>}
       {actionNotice !== null && (
         <p className="message message-success" role="status">
           {actionNotice}
         </p>
       )}
-      {!isLoading && loadError === null && opportunities.length === 0 && (
+      {!isLoading && !loadFailed && opportunities.length === 0 && (
         <p className="rental-interest-empty-filter">
           There are no rooms open for future-interest registration right now.
         </p>
@@ -193,7 +170,7 @@ export default function TenantFutureRentalOpportunitiesPanel({
                 </div>
                 <div className="rental-interest-opportunity-summary">
                   <p>
-                    {opportunity.room_type.replaceAll("_", " ")} ·{" "}
+                    {roomTypeLabel(opportunity.room_type)} ·{" "}
                     {opportunity.address} · {opportunity.area_name} ·{" "}
                     {formatRent(opportunity.monthly_rent)}/month
                   </p>
@@ -236,7 +213,7 @@ export default function TenantFutureRentalOpportunitiesPanel({
                     <p>Amenities: {opportunity.amenities.join(", ")}</p>
                   )}
                 </div>
-                {existingInterest === undefined &&
+                {registrations.result.status === "success" && existingInterest === undefined &&
                   opportunity.availability_status !== "closed" &&
                   (opportunity.availability_status === "open" ||
                     opportunity.waitlist_enabled) && (
@@ -250,13 +227,13 @@ export default function TenantFutureRentalOpportunitiesPanel({
                       : "Register free interest"}
                   </button>
                 )}
-                {isSelected && opportunity.availability_status !== "closed" && (
+                {registrations.result.status === "success" && isSelected && opportunity.availability_status !== "closed" && (
                   <RentalInterestRegistrationForm
                     accessToken={accessToken}
                     amenities={amenities}
                     key={opportunity.opportunity_id}
                     onRegistered={(interest) => {
-                      setInterests((current) => [interest, ...current]);
+                      setAdded((current) => [interest, ...current]);
                       setSelectedOpportunity(null);
                       onRegistered();
                       setActionNotice(

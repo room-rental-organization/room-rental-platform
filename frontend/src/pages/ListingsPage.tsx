@@ -1,25 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   buildApiUrl,
   createSavedSearch,
   getPublicListingMapLocation,
   getAmenities,
+  getMySavedListings,
+  saveListing,
+  deleteSavedListing,
   type SavedSearchCreateRequest,
   type SavedSearchRoomType,
 } from "../api";
 import type { UserProfile } from "../api";
 import AppLink from "../components/AppLink";
 import type { GoogleAddressSelection } from "../components/GoogleAddressSearch";
-import ListingResultsMap, {
-  type ListingMapPoint,
-} from "../components/ListingResultsMap";
+import type { ListingMapPoint } from "../components/ListingResultsMap";
+import { marketplaceEmptyMessage } from "../components/accommodationPresentation";
+import { useInventoryQuery } from "./useInventoryQuery";
+import "./Marketplace.css";
 import ListingGrid from "../components/ListingGrid";
 import SearchFilters, {
   type ListingFilters,
 } from "../components/SearchFilters";
 import type { Listing } from "../components/ListingCard";
-import type { Amenity, Area } from "../types/listing";
+import type { Area } from "../types/listing";
 
 type MapCoordinates = {
   latitude: number;
@@ -27,6 +31,7 @@ type MapCoordinates = {
 };
 
 const LISTINGS_PAGE_SIZE = 50;
+const ListingResultsMap = lazy(() => import("../components/ListingResultsMap"));
 
 function getAvailabilityDateFromSearch(search: string): string {
   const value = new URLSearchParams(search).get("availableBy") ?? "";
@@ -77,17 +82,6 @@ function isArea(value: unknown): value is Area {
   return typeof area.area_id === "number" && typeof area.name === "string";
 }
 
-function isAmenity(value: unknown): value is Amenity {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const amenity = value as Record<string, unknown>;
-  return (
-    typeof amenity.amenity_id === "number" &&
-    typeof amenity.name === "string"
-  );
-}
-
 function getFiltersFromSearch(search: string): ListingFilters {
   const params = new URLSearchParams(search);
   const roomType = getSavedSearchRoomType(params.get("roomType") ?? "");
@@ -118,6 +112,7 @@ type ListingsPageProps = {
   profile: UserProfile | null;
   sessionNotice: string | null;
   sessionRestoreError: string | null;
+  locationSearch?: string;
 };
 
 function getDashboardPath(profile: UserProfile): string {
@@ -151,22 +146,26 @@ export default function ListingsPage({
   profile,
   sessionNotice,
   sessionRestoreError,
+  locationSearch = "",
 }: ListingsPageProps) {
-  const [listings, setListings] = useState<Listing[]>([]);
+  const [baseListings, setBaseListings] = useState<Listing[]>([]);
+  const [radiusListings, setRadiusListings] = useState<Listing[]>([]);
   const [resultsView, setResultsView] = useState<"list" | "map">("list");
   const [areas, setAreas] = useState<Area[]>([]);
-  const [amenities, setAmenities] = useState<Amenity[]>([]);
+  const [showOptions, setShowOptions] = useState(false);
+  const readAmenities = useCallback((signal: AbortSignal) => showOptions ? getAmenities(signal) : Promise.resolve([]), [showOptions]);
+  const amenityRead = useInventoryQuery(readAmenities);
+  const amenities = amenityRead.result.status === "success" ? amenityRead.result.data : [];
   const [filters, setFilters] = useState<ListingFilters>(() =>
-    getFiltersFromSearch(window.location.search),
+    getFiltersFromSearch(locationSearch),
   );
   const [availableBy, setAvailableBy] = useState(() =>
-    getAvailabilityDateFromSearch(window.location.search),
+    getAvailabilityDateFromSearch(locationSearch),
   );
   const [searchCenter, setSearchCenter] =
     useState<GoogleAddressSelection | null>(null);
   const [radius, setRadius] = useState<5 | 10>(5);
-  const [radiusMatchedListingIds, setRadiusMatchedListingIds] =
-    useState<Set<number> | null>(null);
+  const listings = searchCenter === null ? baseListings : radiusListings;
   const [isSearchingRadius, setIsSearchingRadius] = useState(false);
   const [radiusSearchRetryKey, setRadiusSearchRetryKey] = useState(0);
   const [radiusSearchError, setRadiusSearchError] = useState<string | null>(
@@ -177,6 +176,7 @@ export default function ListingsPage({
   >(() => new Map());
   const mapLocationAttemptedIds = useRef(new Set<number>());
   const [isLoadingMapLocations, setIsLoadingMapLocations] = useState(false);
+  const [mapRetry, setMapRetry] = useState(0);
   const [mapLocationError, setMapLocationError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -187,6 +187,40 @@ export default function ListingsPage({
   const [baseListingsOffset, setBaseListingsOffset] = useState(0);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [auxiliaryError, setAuxiliaryError] = useState(false);
+  const pageLoad = useRef<AbortController | null>(null);
+  const committedHere = useRef<string | null>(null);
+  const readSaved = useCallback((signal: AbortSignal) =>
+    accessToken === null ? Promise.resolve([]) : getMySavedListings(accessToken, signal), [accessToken]);
+  const savedRead = useInventoryQuery(readSaved);
+  const [saveOverrides, setSaveOverrides] = useState<Record<number, boolean>>({});
+  const [savingRoom, setSavingRoom] = useState<number | null>(null);
+  const [saveRoomFeedback, setSaveRoomFeedback] = useState<{ error: boolean; label: string } | null>(null);
+  const saveInFlight = useRef(false);
+  const savedIds = new Set(savedRead.result.status === "success" ? savedRead.result.data.map((item) => item.listing_id) : []);
+  for (const [id, saved] of Object.entries(saveOverrides)) {
+    if (saved) savedIds.add(Number(id));
+    else savedIds.delete(Number(id));
+  }
+
+  async function toggleSavedRoom(id: number) {
+    if (accessToken === null || savedRead.result.status !== "success" || saveInFlight.current) return;
+    saveInFlight.current = true;
+    const alreadySaved = savedIds.has(id);
+    setSavingRoom(id);
+    setSaveRoomFeedback(null);
+    try {
+      if (alreadySaved) await deleteSavedListing(accessToken, id);
+      else await saveListing(accessToken, id);
+      setSaveOverrides((current) => ({ ...current, [id]: !alreadySaved }));
+      setSaveRoomFeedback({ error: false, label: alreadySaved ? "Room removed from Saved." : "Room added to Saved." });
+    } catch (error: unknown) {
+      setSaveRoomFeedback({ error: true, label: error instanceof Error ? error.message : "Unable to update saved rooms." });
+    } finally {
+      saveInFlight.current = false;
+      setSavingRoom(null);
+    }
+  }
   const [isSavingSearch, setIsSavingSearch] = useState(false);
   const [enableWhatsAppAlerts, setEnableWhatsAppAlerts] = useState(false);
   const [savedSearchError, setSavedSearchError] = useState<string | null>(null);
@@ -199,45 +233,16 @@ export default function ListingsPage({
     setError(null);
 
     try {
-      const [listingsResponse, areasResponse, amenitiesPayload] = await Promise.all([
-        fetch(
-          buildApiUrl(
-            `/api/v1/listings?${new URLSearchParams({
-              limit: String(LISTINGS_PAGE_SIZE),
-              offset: "0",
-            }).toString()}`,
-          ),
-          { signal },
-        ),
-        fetch(buildApiUrl("/api/v1/areas"), { signal }),
-        getAmenities(signal),
-      ]);
-      if (!listingsResponse.ok) {
-        throw new Error(
-          `Listings request failed with status ${listingsResponse.status}`,
-        );
-      }
-      if (!areasResponse.ok) {
-        throw new Error(
-          `Areas request failed with status ${areasResponse.status}`,
-        );
-      }
-      const [listingsPayload, areasPayload]: [unknown, unknown] =
-        await Promise.all([listingsResponse.json(), areasResponse.json()]);
+      const listingsResponse = await fetch(
+        buildApiUrl("/api/v1/listings?limit=" + LISTINGS_PAGE_SIZE + "&offset=0"), { signal },
+      );
+      if (!listingsResponse.ok) throw new Error("Listings request failed with status " + listingsResponse.status);
+      const listingsPayload: unknown = await listingsResponse.json();
+      if (signal.aborted) return;
       if (!Array.isArray(listingsPayload) || !listingsPayload.every(isListing)) {
         throw new Error("The listings response has an unexpected format.");
       }
-      if (!Array.isArray(areasPayload) || !areasPayload.every(isArea)) {
-        throw new Error("The areas response has an unexpected format.");
-      }
-      if (
-        !Array.isArray(amenitiesPayload) ||
-        !amenitiesPayload.every(isAmenity)
-      ) {
-        throw new Error("The amenities response has an unexpected format.");
-      }
-
-      setListings(listingsPayload);
+      setBaseListings(listingsPayload);
       setNextListingsOffset(listingsPayload.length);
       const baseHasMore =
         listingsResponse.headers.get("X-Has-More") === "true";
@@ -245,8 +250,6 @@ export default function ListingsPage({
       setBaseListingsOffset(listingsPayload.length);
       setHasMoreListings(baseHasMore);
       setLoadMoreError(null);
-      setAreas(areasPayload);
-      setAmenities(amenitiesPayload);
       setListingMapLocations(
         new Map(
           listingsPayload.flatMap((listing) =>
@@ -286,7 +289,7 @@ export default function ListingsPage({
   }, []);
 
   const loadMoreListings = useCallback(async () => {
-    if (isLoadingMore || !hasMoreListings) {
+    if (pageLoad.current !== null || isLoadingMore || isSearchingRadius || !hasMoreListings) {
       return;
     }
 
@@ -299,11 +302,13 @@ export default function ListingsPage({
       params.set("longitude", String(searchCenter.longitude));
       params.set("radius_km", String(radius));
     }
+    const controller = new AbortController();
+    pageLoad.current = controller;
     setIsLoadingMore(true);
     setLoadMoreError(null);
     try {
       const response = await fetch(
-        buildApiUrl(`/api/v1/listings?${params.toString()}`),
+        buildApiUrl(`/api/v1/listings?${params.toString()}`), { signal: controller.signal },
       );
       if (!response.ok) {
         throw new Error(`Listings request failed with status ${response.status}`);
@@ -312,7 +317,9 @@ export default function ListingsPage({
       if (!Array.isArray(payload) || !payload.every(isListing)) {
         throw new Error("The listings response has an unexpected format.");
       }
-      setListings((current) => {
+      if (controller.signal.aborted) return;
+      const setPageListings = searchCenter === null ? setBaseListings : setRadiusListings;
+      setPageListings((current) => {
         const existingIds = new Set(
           current.map((listing) => listing.listing_id),
         );
@@ -328,13 +335,6 @@ export default function ListingsPage({
         setBaseListingsHasMore(hasMore);
       }
       if (searchCenter !== null) {
-        setRadiusMatchedListingIds((current) => {
-          const next = new Set(current ?? []);
-          for (const listing of payload) {
-            next.add(listing.listing_id);
-          }
-          return next;
-        });
         setListingMapLocations((current) => {
           const next = new Map(current);
           for (const listing of payload) {
@@ -353,17 +353,22 @@ export default function ListingsPage({
       }
       setHasMoreListings(hasMore);
     } catch (requestError: unknown) {
+      if (controller.signal.aborted) return;
       setLoadMoreError(
         requestError instanceof Error
           ? requestError.message
           : "More rooms could not be loaded.",
       );
     } finally {
-      setIsLoadingMore(false);
+      if (pageLoad.current === controller) {
+        pageLoad.current = null;
+        setIsLoadingMore(false);
+      }
     }
   }, [
     hasMoreListings,
     isLoadingMore,
+    isSearchingRadius,
     nextListingsOffset,
     radius,
     searchCenter,
@@ -377,8 +382,40 @@ export default function ListingsPage({
   }, [loadListings, reloadKey]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    setAuxiliaryError(false);
+    void fetch(buildApiUrl("/api/v1/areas"), { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error();
+      const values: unknown = await response.json();
+      if (!Array.isArray(values) || !values.every(isArea)) throw new Error();
+      if (!controller.signal.aborted) setAreas(values);
+    }).catch(() => {
+      if (!controller.signal.aborted) setAuxiliaryError(true);
+    });
+    return () => controller.abort();
+  }, [reloadKey]);
+
+  useEffect(() => {
+    pageLoad.current?.abort();
+    pageLoad.current = null;
+    setIsLoadingMore(false);
+    setLoadMoreError(null);
+    return () => pageLoad.current?.abort();
+  }, [searchCenter, radius, reloadKey]);
+
+  useEffect(() => {
+    if (committedHere.current === locationSearch) {
+      committedHere.current = null;
+      return;
+    }
+    setFilters(getFiltersFromSearch(locationSearch));
+    setAvailableBy(getAvailabilityDateFromSearch(locationSearch));
+    setSearchCenter(null);
+  }, [locationSearch]);
+
+  useEffect(() => {
     if (searchCenter === null) {
-      setRadiusMatchedListingIds(null);
+      setRadiusListings([]);
       setIsSearchingRadius(false);
       setRadiusSearchError(null);
       setHasMoreListings(baseListingsHasMore);
@@ -394,7 +431,7 @@ export default function ListingsPage({
       limit: String(LISTINGS_PAGE_SIZE),
       offset: "0",
     });
-    setRadiusMatchedListingIds(null);
+    setRadiusListings([]);
     setIsSearchingRadius(true);
     setRadiusSearchError(null);
     setHasMoreListings(false);
@@ -425,24 +462,9 @@ export default function ListingsPage({
         if (controller.signal.aborted) {
           return;
         }
-        setRadiusMatchedListingIds(
-          new Set(payload.map((listing) => listing.listing_id)),
-        );
-        setHasMoreListings(
-          response.headers.get("X-Has-More") === "true",
-        );
+        setRadiusListings(payload);
+        setHasMoreListings(response.headers.get("X-Has-More") === "true");
         setNextListingsOffset(payload.length);
-        setListings((current) => {
-          const existingIds = new Set(
-            current.map((listing) => listing.listing_id),
-          );
-          return [
-            ...current,
-            ...payload.filter(
-              (listing) => !existingIds.has(listing.listing_id),
-            ),
-          ];
-        });
         setListingMapLocations((current) => {
           const next = new Map(current);
           for (const listing of payload) {
@@ -526,9 +548,6 @@ export default function ListingsPage({
       const matchesAmenities = filters.amenities.every((amenity) =>
         listing.amenities.includes(amenity),
       );
-      const matchesRadius =
-        searchCenter === null ||
-        radiusMatchedListingIds?.has(listing.listing_id) === true;
       const matchesAvailability =
         availableBy === "" || listing.date_available <= availableBy;
 
@@ -538,7 +557,6 @@ export default function ListingsPage({
         matchesMinimumRent &&
         matchesMaximumRent &&
         matchesAmenities &&
-        matchesRadius &&
         matchesAvailability
       );
     });
@@ -547,7 +565,6 @@ export default function ListingsPage({
     availableBy,
     filters,
     listings,
-    radiusMatchedListingIds,
     searchCenter,
   ]);
 
@@ -643,7 +660,7 @@ export default function ListingsPage({
         }
       }
     };
-  }, [filteredListings, listingMapLocations, resultsView]);
+  }, [filteredListings, listingMapLocations, mapRetry, resultsView]);
 
   const hasActiveFilters =
     Object.values({
@@ -657,6 +674,24 @@ export default function ListingsPage({
     searchCenter !== null;
   const hasAdvancedSearchFilters =
     searchCenter !== null || availableBy !== "";
+
+  const browseQuery = new URLSearchParams(locationSearch);
+  for (const key of ["location", "roomType", "minimumRent", "maximumRent", "availableBy", "amenity"]) browseQuery.delete(key);
+  for (const [key, value] of Object.entries({
+    location: filters.location.trim(), roomType: filters.roomType,
+    minimumRent: filters.minimumRent, maximumRent: filters.maximumRent, availableBy,
+  })) if (value) browseQuery.set(key, value);
+  for (const amenity of filters.amenities) browseQuery.append("amenity", amenity);
+  const filterSearch = browseQuery.size > 0 ? "?" + browseQuery.toString() : "";
+  const browsePath = "/" + filterSearch;
+
+  function applyFilters() {
+    if (filterSearch !== locationSearch) {
+      committedHere.current = filterSearch;
+      onNavigate(browsePath);
+    }
+    document.getElementById("room-results")?.focus();
+  }
 
   function selectSearchLocation(selection: GoogleAddressSelection): void {
     setSearchCenter(selection);
@@ -729,160 +764,28 @@ export default function ListingsPage({
   }
 
   return (
-    <main className="marketplace"
-      style={{
-        minHeight: "100vh",
-        background: "#f7f8fa",
-        color: "#182230",
-        fontFamily: "system-ui, sans-serif",
-        padding: "48px 24px",
-      }}
-    >
-      <section style={{ maxWidth: 1120, margin: "0 auto" }}>
-        <header className="marketplace-header"
-          style={{
-            alignItems: "flex-start",
-            display: "flex",
-            gap: 20,
-            justifyContent: "space-between",
-            marginBottom: 32,
-          }}
-        >
-          <div>
-            <p
-              style={{
-                color: "#476b55",
-                fontSize: 13,
-                fontWeight: 700,
-                letterSpacing: "0.12em",
-                margin: "0 0 8px",
-                textTransform: "uppercase",
-              }}
-            >
-              Room rentals
-            </p>
-            <h1 style={{ fontSize: 36, margin: "0 0 8px" }}>
-              Find your place.
-              Feel at home.
-            </h1>
-            <p style={{ color: "#596579", margin: 0 }}>
-              A room for your budget. A neighbourhood for your lifestyle. Your next chapter starts here.
-            </p>
-          </div>
-          <nav
-            aria-label="Account"
-            style={{
-              alignItems: "center",
-              display: "flex",
-              flexWrap: "wrap",
-              gap: 10,
-              justifyContent: "flex-end",
-            }}
-          >
-            {!isAuthReady ? (
-              <span role="status">Checking your session…</span>
-            ) : sessionRestoreError !== null ? (
-              <>
-                <span role="alert">Your saved session could not be verified.</span>
-                <button
-                  onClick={onRetrySessionRestore}
-                  style={{
-                    background: "white",
-                    border: "1px solid #dfe3e7",
-                    borderRadius: 8,
-                    color: "#244b35",
-                    cursor: "pointer",
-                    font: "inherit",
-                    fontWeight: 600,
-                    padding: "10px 16px",
-                  }}
-                  type="button"
-                >
-                  Retry
-                </button>
-                <AppLink
-                  href="/login"
-                  onNavigate={onNavigate}
-                  style={{ color: "#244b35", fontWeight: 600 }}
-                >
-                  Sign in
-                </AppLink>
-              </>
-            ) : profile !== null ? (
-              <>
-                <AppLink
-                  href={getDashboardPath(profile)}
-                  onNavigate={onNavigate}
-                  style={{
-                    background: "#244b35",
-                    border: "1px solid #244b35",
-                    borderRadius: 8,
-                    color: "white",
-                    fontWeight: 600,
-                    padding: "10px 16px",
-                    textDecoration: "none",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Your dashboard
-                </AppLink>
-                <button
-                  onClick={onSignOut}
-                  style={{
-                    background: "white",
-                    border: "1px solid #dfe3e7",
-                    borderRadius: 8,
-                    color: "#244b35",
-                    cursor: "pointer",
-                    font: "inherit",
-                    fontWeight: 600,
-                    padding: "10px 16px",
-                  }}
-                  type="button"
-                >
-                  Sign out
-                </button>
-              </>
-            ) : (
-              <>
-                <AppLink
-                  href="/login"
-                  onNavigate={onNavigate}
-                  style={{
-                    background: "white",
-                    border: "1px solid #dfe3e7",
-                    borderRadius: 8,
-                    color: "#244b35",
-                    fontWeight: 600,
-                    padding: "10px 16px",
-                    textDecoration: "none",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Sign in
-                </AppLink>
-                <AppLink
-                  href="/register"
-                  onNavigate={onNavigate}
-                  style={{
-                    background: "#244b35",
-                    border: "1px solid #244b35",
-                    borderRadius: 8,
-                    color: "white",
-                    fontWeight: 600,
-                    padding: "10px 16px",
-                    textDecoration: "none",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  Create account
-                </AppLink>
-              </>
-            )}
+    <main className="marketplace accommodation-market">
+      <section className="market-content">
+        <header className="market-topbar">
+          <AppLink className="modern-brand" href="/" onNavigate={onNavigate}><span aria-hidden="true">R</span> Room Rentals</AppLink>
+          <nav aria-label="Account">
+            {!isAuthReady ? <span role="status">Checking your session...</span>
+              : sessionRestoreError !== null ? <>
+                <button className="secondary-button" onClick={onRetrySessionRestore} type="button">Retry session</button>
+                <AppLink href={"/login?returnTo=" + encodeURIComponent(browsePath)} onNavigate={onNavigate}>Sign in</AppLink>
+              </> : profile !== null ? <>
+                <AppLink href={getDashboardPath(profile)} onNavigate={onNavigate}>Your dashboard</AppLink>
+                <button className="secondary-button" onClick={onSignOut} type="button">Sign out</button>
+              </> : <>
+                <AppLink href={"/login?returnTo=" + encodeURIComponent(browsePath)} onNavigate={onNavigate}>Sign in</AppLink>
+                <AppLink className="primary-button" href={"/register?returnTo=" + encodeURIComponent(browsePath)} onNavigate={onNavigate}>Create account</AppLink>
+              </>}
           </nav>
         </header>
-
-        <div className="marketplace-intro"><span>MADE FOR YOUR NEXT MOVE</span><a href="#room-results">Explore available rooms <span aria-hidden="true">&#8599;</span></a><p>Looking for tenants? <AppLink href="/register" onNavigate={onNavigate}>List your room</AppLink></p></div>
+        <div className="market-title">
+          <h1>Find a room to rent</h1>
+          <p>Compare accommodation by area, monthly rent and move-in date.</p>
+        </div>
         {sessionRestoreError !== null && (
           <p
             role="alert"
@@ -904,6 +807,23 @@ export default function ListingsPage({
           </p>
         )}
 
+        <SearchFilters amenities={amenities} availableBy={availableBy} filters={filters}
+          onAvailabilityChange={setAvailableBy} hasLocationSelection={searchCenter !== null}
+          onChange={(nextFilters) => {
+            if (nextFilters.location !== filters.location) setSearchCenter(null);
+            setFilters(nextFilters);
+          }}
+          onLocationSelected={selectSearchLocation} onRadiusChange={setRadius} radius={radius}
+          onAdvancedChange={setShowOptions} onApply={applyFilters}
+          amenitiesUnavailable={amenityRead.result.status === "error"} onRetryAmenities={amenityRead.retry}
+        />
+        {auxiliaryError && <p className="tenant-feedback" role="status">
+          Some area names could not be checked. <button type="button" onClick={() => setReloadKey((key) => key + 1)}>Retry catalogue lookups</button>
+        </p>}
+        {accessToken !== null && savedRead.result.status === "error" && <p className="tenant-feedback" role="alert">
+          Saved rooms could not be checked. <button type="button" onClick={savedRead.retry}>Retry saved rooms</button>
+        </p>}
+        {saveRoomFeedback && <p className="tenant-feedback" role={saveRoomFeedback.error ? "alert" : "status"}>{saveRoomFeedback.label}</p>}
         {isLoading && (
           <div className="results-loading" aria-busy="true">
             <p role="status">Finding your next space...</p>
@@ -959,22 +879,6 @@ export default function ListingsPage({
                 </button>
               </div>
             )}
-            <SearchFilters
-              amenities={amenities}
-              availableBy={availableBy}
-              filters={filters}
-              hasLocationSelection={searchCenter !== null}
-              onAvailabilityChange={setAvailableBy}
-              onChange={(nextFilters) => {
-                if (nextFilters.location !== filters.location) {
-                  setSearchCenter(null);
-                }
-                setFilters(nextFilters);
-              }}
-              onLocationSelected={selectSearchLocation}
-              onRadiusChange={setRadius}
-              radius={radius}
-            />
             {profile?.roles.includes("tenant") &&
               accessToken !== null &&
               hasActiveFilters && (
@@ -1030,82 +934,55 @@ export default function ListingsPage({
           </>
         )}
 
-        {!isLoading && !error && listings.length === 0 && (
-          <p
-            style={{
-              background: "white",
-              border: "1px solid #e3e7ed",
-              borderRadius: 12,
-              color: "#596579",
-              padding: 24,
-            }}
-          >
-            No public rooms are available yet. Please check back soon.
-          </p>
-        )}
-
-        {!isLoading &&
-          !error &&
-          listings.length > 0 &&
-          filteredListings.length === 0 &&
-          !(searchCenter !== null && isSearchingRadius) &&
-          radiusSearchError === null && (
-            <p
-              role="status"
-              style={{
-                background: "white",
-                border: "1px solid #e3e7ed",
-                borderRadius: 12,
-                color: "#596579",
-                padding: 24,
-              }}
-            >
-              {hasActiveFilters
-                ? "No rooms match those filters. Try changing your search."
-                : "No public rooms are available yet. Please check back soon."}
-            </p>
-          )}
-
-        {!isLoading &&
-          !error &&
-          searchCenter !== null &&
-          isSearchingRadius &&
-          filteredListings.length === 0 && (
-            <p role="status">
-              Checking private listing locations within {radius} km…
-            </p>
-          )}
-
-        {!isLoading && !error && filteredListings.length > 0 && (
-          <>
-            <div className="results-toolbar" id="room-results"><div><p className="eyebrow">YOUR NEXT HOME</p><h2>Explore available rooms</h2><p aria-live="polite">{filteredListings.length} of {listings.length} rooms &middot; Prices in ZAR per month</p></div><div className="view-switch" aria-label="Results view"><button type="button" aria-pressed={resultsView === "list"} onClick={() => setResultsView("list")}>List</button><button type="button" aria-pressed={resultsView === "map"} onClick={() => setResultsView("map")}>Map</button></div></div>
-            {resultsView === "map" && <div className="results-map-panel">
-            <ListingResultsMap
-              listings={mapListings}
-              onNavigate={onNavigate}
-              radius={radius}
-              searchCenter={searchCenter}
-            />
-            {isLoadingMapLocations && (
-              <p role="status">Loading approximate map locations…</p>
-            )}
-            {mapLocationError !== null && (
-              <p role="alert">
-                {mapLocationError} Those rooms may not appear on the map or
-                within radius-filtered results.
-              </p>
-            )}
+        <section aria-labelledby="room-results">
+          <div className="results-toolbar">
+            <div>
+              <h2 id="room-results" tabIndex={-1}>Search results</h2>
+              {!isLoading && !error && !isSearchingRadius && radiusSearchError === null && filteredListings.length > 0 && (
+                <p aria-live="polite">{filteredListings.length} matching {filteredListings.length === 1 ? "room" : "rooms"} in {listings.length} loaded
+                  {hasMoreListings ? ". More rooms may match." : ". All pages for this search are loaded."}</p>
+              )}
+            </div>
+            {filteredListings.length > 0 && <div className="view-switch" aria-label="Results view">
+              <button type="button" aria-pressed={resultsView === "list"} onClick={() => setResultsView("list")}>List</button>
+              <button type="button" aria-pressed={resultsView === "map"} onClick={() => setResultsView("map")}>Map &amp; list</button>
             </div>}
-            <ListingGrid
-              listings={filteredListings}
-              onNavigate={onNavigate}
-            />
-          </>
-        )}
+          </div>
+          {isSearchingRadius && <p role="status">Checking room locations within {radius} km...</p>}
+          {!isLoading && !error && !isSearchingRadius && radiusSearchError === null && filteredListings.length === 0 && (
+            <p className="tenant-feedback" role="status">{marketplaceEmptyMessage(hasMoreListings || loadMoreError !== null, hasActiveFilters)}</p>
+          )}
+          {!isLoading && !error && filteredListings.length > 0 && (
+            <div className="market-results" data-map={resultsView === "map" || undefined}>
+              <ListingGrid listings={filteredListings} onNavigate={onNavigate} returnTo={browsePath}
+                savedIds={savedIds} savingId={savingRoom}
+                onToggleSave={accessToken !== null && savedRead.result.status === "success" ? (id) => void toggleSavedRoom(id) : undefined} />
+              {resultsView === "map" && (
+                <aside className="market-map" aria-label="Approximate room map">
+                  {mapListings.length > 0 || searchCenter !== null ? (
+                    <Suspense fallback={<p role="status">Loading map view...</p>}>
+                      <ListingResultsMap listings={mapListings} onNavigate={(path) =>
+                        onNavigate(path + (browsePath === "/" ? "" : "?browse=" + encodeURIComponent(browsePath)))}
+                        radius={radius} searchCenter={searchCenter} />
+                    </Suspense>
+                  ) : !isLoadingMapLocations && !mapLocationError && <p>No approximate map locations for these loaded rooms.</p>}
+                  {isLoadingMapLocations && <p role="status">Loading approximate map locations...</p>}
+                  {mapLocationError !== null && <div className="tenant-feedback" role="alert">
+                    {mapLocationError} You can continue with the room list.
+                    <button type="button" className="secondary-button" onClick={() => {
+                      mapLocationAttemptedIds.current.clear();
+                      setMapRetry((attempt) => attempt + 1);
+                    }}>Retry map locations</button>
+                  </div>}
+                </aside>
+              )}
+            </div>
+          )}
+        </section>
         {!isLoading &&
           !error &&
           hasMoreListings && (
-            <div style={{ margin: "24px 0", textAlign: "center" }}>
+            <div className="market-more">
               {loadMoreError !== null && (
                 <p role="alert">{loadMoreError}</p>
               )}
@@ -1119,7 +996,7 @@ export default function ListingsPage({
               </button>
             </div>
           )}
-      <footer className="marketplace-footer"><span className="modern-brand"><span>R</span> Room Rentals</span><p>Find a place for your next chapter.</p><AppLink href="/register" onNavigate={onNavigate}>Have a room to rent? Get started &rarr;</AppLink></footer>
+      <footer className="market-footer"><AppLink href="/register" onNavigate={onNavigate}>List a room</AppLink></footer>
       </section>
     </main>
   );

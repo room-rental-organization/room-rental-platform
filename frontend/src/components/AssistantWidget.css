@@ -22,6 +22,10 @@
   font-size: 19px;
 }
 
+.assistant-header-launcher { min-height: 44px; white-space: nowrap; padding: 6px 12px; }
+.assistant-header-launcher > span:first-child { margin-inline-end: 5px; }
+.assistant-panel::backdrop { background: rgb(12 34 26 / 40%); }
+dialog.assistant-panel { inset: auto 20px 20px auto; margin: 0; max-height: min(760px, calc(100dvh - 40px)); padding: 0; }
 .assistant-panel {
   background: #fff;
   border: 1px solid #dfe7e2;
@@ -60,6 +64,7 @@
 }
 
 .assistant-header h2 {
+  color: #fff;
   font-size: 19px;
   margin: 0;
 }
@@ -457,6 +462,9 @@
 }
 
 @media (max-width: 640px) {
+  dialog.assistant-panel { inset: 0; max-height: 100dvh; }
+  .assistant-body { flex-direction: column; }
+  .assistant-chat { min-height: 0; }
   .assistant-panel {
     border-radius: 0;
     bottom: 0;
@@ -467,8 +475,10 @@
   }
 
   .assistant-sidebar {
-    flex-basis: 145px;
-    padding: 10px 7px;
+    flex: none;
+    max-height: 108px;
+    padding: 6px 8px;
+    overflow: auto;
   }
 
   .assistant-message {

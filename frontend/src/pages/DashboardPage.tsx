@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 
 import {
   cancelContactRequest,
-  createMyTenantRentalProfile,
+  ApiError,
+  getMyTenantRentalProfile,
   createReview,
   deleteSavedListing,
   deleteSavedSearch,
@@ -29,6 +30,8 @@ import TenantRentalProfilePage, {
   TenantSuitableVacancies,
 } from "../components/TenantRentalProfilePage";
 import type { Listing } from "../types/listing";
+import { tenantView } from "../components/TenantWorkspace";
+import { WorkspaceHeader } from "../components/LandlordWorkspace";
 import "./DashboardPage.css";
 
 export type DashboardRole = "tenant" | "landlord" | "admin";
@@ -41,6 +44,7 @@ type DashboardPageProps = {
   onSignOut: () => void;
   onOpenReports: () => void;
   onOpenSupport: () => void;
+  locationSearch?: string;
 };
 
 const dashboardContent: Record<
@@ -201,9 +205,22 @@ export default function DashboardPage({
   onSignOut,
   onOpenReports,
   onOpenSupport,
+  locationSearch = "",
 }: DashboardPageProps) {
   const content = dashboardContent[role];
-  const [activeView, setActiveView] = useState("overview");
+  const activeView = tenantView(locationSearch);
+  const showRentalStatus = activeView === "overview" || activeView === "matches";
+  const showActivity = activeView === "overview" || activeView === "activity";
+  const showSavedRooms = activeView === "overview" || activeView === "saved";
+  const context = new URLSearchParams(locationSearch);
+  const selectView = (view: string) => onNavigate(view === "overview" ? "/tenant" : "/tenant?view=" + view);
+  function contextId(name: string) {
+    const id = Number(context.get(name));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  }
+  const notificationVacancyId = contextId("vacancy");
+  const notificationLeadId = contextId("lead");
+  const notificationEnquiryId = contextId("enquiry");
   const [rentalInterestRefreshKey, setRentalInterestRefreshKey] = useState(0);
   const [rentalProfile, setRentalProfile] =
     useState<TenantRentalProfile | null>(null);
@@ -214,12 +231,6 @@ export default function DashboardPage({
   );
   const [isLoadingRentalStatus, setIsLoadingRentalStatus] = useState(true);
   const [rentalStatusReloadKey, setRentalStatusReloadKey] = useState(0);
-  const [notificationVacancyId, setNotificationVacancyId] = useState<
-    number | null
-  >(null);
-  const [notificationLeadId, setNotificationLeadId] = useState<number | null>(
-    null,
-  );
   const [contactRequestsReloadKey, setContactRequestsReloadKey] = useState(0);
   const [savedListingsReloadKey, setSavedListingsReloadKey] = useState(0);
   const [savedSearchesReloadKey, setSavedSearchesReloadKey] = useState(0);
@@ -277,7 +288,7 @@ export default function DashboardPage({
   >(null);
 
   useEffect(() => {
-    if (role !== "tenant" || activeView !== "overview") {
+    if (role !== "tenant" || !showRentalStatus) {
       return;
     }
 
@@ -288,7 +299,7 @@ export default function DashboardPage({
     setReadyToMoveStatus(null);
 
     Promise.all([
-      createMyTenantRentalProfile(accessToken),
+      getMyTenantRentalProfile(accessToken),
       getMyReadyToMoveStatus(accessToken),
     ])
       .then(([profileResult, statusResult]) => {
@@ -300,9 +311,9 @@ export default function DashboardPage({
       .catch((error: unknown) => {
         if (active) {
           setRentalStatusError(
-            error instanceof Error
-              ? error.message
-              : "Your rental profile status could not be loaded.",
+            error instanceof ApiError && error.statusCode === 404
+              ? "Set up your rental profile to see matches and manage Ready-to-Move participation."
+              : error instanceof Error ? error.message : "Your rental profile status could not be loaded.",
           );
         }
       })
@@ -315,35 +326,34 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, activeView, rentalStatusReloadKey, role]);
+  }, [accessToken, showRentalStatus, rentalStatusReloadKey, role]);
 
   useEffect(() => {
-    if (activeView !== "overview" || !rentalProfile || !readyToMoveStatus
-      || new URLSearchParams(window.location.search).get("view") !== "matches") return;
+    if (activeView !== "matches" || !rentalProfile || !readyToMoveStatus) return;
     document.getElementById("tenant-vacancy-matches-heading")?.focus();
   }, [activeView, rentalProfile, readyToMoveStatus]);
 
-  function openNotificationEnquiry(requestId: number): void {
-    setActiveView("activity");
-    window.requestAnimationFrame(() => {
-      document
-        .getElementById(`tenant-contact-request-${requestId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+  useEffect(() => {
+    if (activeView !== "activity" || isLoadingContactRequests || notificationEnquiryId === null) return;
+    const request = document.getElementById("tenant-contact-request-" + notificationEnquiryId);
+    request?.focus({ preventScroll: true });
+    request?.scrollIntoView({ block: "nearest" });
+  }, [activeView, isLoadingContactRequests, notificationEnquiryId]);
+
+  function openNotificationEnquiry(requestId: number) {
+    onNavigate("/tenant?view=activity&enquiry=" + requestId);
   }
 
-  function openNotificationVacancy(vacancyId: number): void {
-    setNotificationVacancyId(vacancyId);
-    setActiveView("overview");
+  function openNotificationVacancy(vacancyId: number) {
+    onNavigate("/tenant?view=matches&vacancy=" + vacancyId);
   }
 
-  function openNotificationLead(leadId: number): void {
-    setNotificationLeadId(leadId);
-    setActiveView("activity");
+  function openNotificationLead(leadId: number) {
+    onNavigate("/tenant?view=activity&lead=" + leadId);
   }
 
   useEffect(() => {
-    if (role !== "tenant") {
+    if (role !== "tenant" || !(showActivity)) {
       return;
     }
 
@@ -377,10 +387,10 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, contactRequestsReloadKey, role]);
+  }, [accessToken, contactRequestsReloadKey, role, showActivity]);
 
   useEffect(() => {
-    if (role !== "tenant") {
+    if (role !== "tenant" || !(showSavedRooms)) {
       return;
     }
 
@@ -414,10 +424,10 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, role, savedListingsReloadKey]);
+  }, [accessToken, role, savedListingsReloadKey, showSavedRooms]);
 
   useEffect(() => {
-    if (role !== "tenant") {
+    if (role !== "tenant" || !(showActivity)) {
       return;
     }
 
@@ -451,10 +461,10 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, role]);
+  }, [accessToken, role, showActivity]);
 
   useEffect(() => {
-    if (role !== "tenant") {
+    if (role !== "tenant" || !(activeView === "saved")) {
       return;
     }
 
@@ -488,7 +498,7 @@ export default function DashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, role, savedSearchesReloadKey]);
+  }, [accessToken, role, savedSearchesReloadKey, activeView]);
 
   async function handleCancelContactRequest(
     requestId: number,
@@ -624,115 +634,33 @@ export default function DashboardPage({
       activeView === "saved" ? savedListings : savedListings.slice(0, 3);
 
     return (
-      <main className="page-shell tenant-page">
+      <main className="page-shell tenant-workspace-page">
         <div className="tenant-dashboard" data-view={activeView}>
-          <header className="tenant-topbar">
-            <AppLink
-              className="tenant-brand"
-              href="/"
-              onNavigate={onNavigate}
-            >
-              <span aria-hidden="true" className="tenant-brand-mark">
-                R
-              </span>
-              <span>Room Rentals</span>
-            </AppLink>
-            <nav aria-label="Tenant navigation" className="tenant-nav">
-              <AppLink
-                className="tenant-nav-link"
-                href="/"
-                onNavigate={onNavigate}
-              >
-                Browse rooms
-              </AppLink>
-              <AppLink
-                className="tenant-nav-link"
-                href="/conversations"
-                onNavigate={onNavigate}
-              >
-                Messages
-              </AppLink>
-              <AppLink
-                className="tenant-nav-link"
-                href="/tenant/trust"
-                onNavigate={onNavigate}
-              >
-                Verification
-              </AppLink>
-              <button
-                className="tenant-signout"
-                onClick={onSignOut}
-                type="button"
-              >
-                Sign out
-              </button>
-            </nav>
-          </header>
-
-          <section aria-labelledby="dashboard-heading" className="tenant-hero">
-            <div className="tenant-hero-copy">
-              <p className="tenant-eyebrow">YOUR TENANT SPACE</p>
-              <h1 id="dashboard-heading">
-                Welcome back, {profile.full_name.trim().split(/\s+/)[0]}.
-              </h1>
-              <p>
-                Start with open vacancies that fit your plans, then keep your
-                enquiries and saved rooms in one place.
-              </p>
-              <AppLink
-                className="tenant-hero-button"
-                href="/"
-                onNavigate={onNavigate}
-              >
-                Explore available rooms <span aria-hidden="true">→</span>
-              </AppLink>
-            </div>
-            <div aria-hidden="true" className="tenant-hero-art">
-              <span className="tenant-hero-sun" />
-              <span className="tenant-hero-home">
-                <span className="tenant-hero-roof" />
-                <span className="tenant-hero-window tenant-hero-window-left" />
-                <span className="tenant-hero-window tenant-hero-window-right" />
-                <span className="tenant-hero-door" />
-              </span>
-              <span className="tenant-hero-ground" />
-            </div>
-          </section>
-
-          <nav className="workspace-tabs" aria-label="Tenant workspace">
-            {[
-              ["overview", "Overview"],
-              ["activity", "My rental activity"],
-              ["saved", "Saved accommodation"],
-              ["notifications", "Notifications"],
-              ["profile", "Rental profile"],
-              ["future", "Future interests"],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-current={activeView === value ? "page" : undefined}
-                onClick={() => setActiveView(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
+          <WorkspaceHeader
+            title={activeView === "overview" ? "Welcome back, " + profile.full_name.trim().split(/\s+/)[0] + "."
+              : { activity: "My rental activity", saved: "Saved accommodation", future: "Future rental interest",
+                  matches: "Ready-to-Move matches", profile: "Rental profile", notifications: "Notifications", interests: "My registrations" }[activeView]}
+            description={activeView === "overview" ? "Track your enquiries and see what to do next." : undefined}
+            action={activeView === "overview" ? <AppLink className="primary-button" href="/" onNavigate={onNavigate}>Find a room</AppLink> : undefined}
+          />
           <div className="tenant-content-grid">
             <div className="tenant-main-column">
-              {activeView === "overview" && (
+              {(activeView === "overview" || activeView === "matches") && (
                 <div className="tenant-overview-sections">
                   <TenantRentalStatusCard
                     error={rentalStatusError}
                     isLoading={isLoadingRentalStatus}
-                    onEditProfile={() => setActiveView("profile")}
+                    onEditProfile={() => selectView("profile")}
                     onRetry={() =>
                       setRentalStatusReloadKey((version) => version + 1)
                     }
                     profile={rentalProfile}
                     status={readyToMoveStatus}
                   />
-                  {rentalProfile !== null && readyToMoveStatus !== null && (
+                  {activeView === "overview" && (
+                    <AppLink className="tenant-panel-link" href="/tenant?view=matches" onNavigate={onNavigate}>View my matches</AppLink>
+                  )}
+                  {activeView === "matches" && rentalProfile !== null && readyToMoveStatus !== null && (
                     <TenantSuitableVacancies
                       accessToken={accessToken}
                       onNavigate={onNavigate}
@@ -741,17 +669,17 @@ export default function DashboardPage({
                       status={readyToMoveStatus}
                     />
                   )}
-                  <RentalInterestNotificationsPanel
+                  {activeView === "overview" && <RentalInterestNotificationsPanel
                     accessToken={accessToken}
                     onNavigate={onNavigate}
                     onOpenEnquiry={openNotificationEnquiry}
                     onOpenLead={openNotificationLead}
                     onOpenVacancy={openNotificationVacancy}
-                    onOpenProfile={() => setActiveView("profile")}
+                    onOpenProfile={() => selectView("profile")}
                     vacancyActionLabel="Check current matches"
                     compact
-                    onViewHistory={() => setActiveView("notifications")}
-                  />
+                    onViewHistory={() => selectView("notifications")}
+                  />}
                 </div>
               )}
               {activeView === "activity" && (
@@ -768,7 +696,7 @@ export default function DashboardPage({
                   onOpenEnquiry={openNotificationEnquiry}
                   onOpenLead={openNotificationLead}
                   onOpenVacancy={openNotificationVacancy}
-                  onOpenProfile={() => setActiveView("profile")}
+                  onOpenProfile={() => selectView("profile")}
                   vacancyActionLabel="Check current matches"
                 />
               )}
@@ -781,12 +709,11 @@ export default function DashboardPage({
                       setRentalInterestRefreshKey((current) => current + 1)
                     }
                   />
-                  <TenantRentalInterestsPanel
-                    accessToken={accessToken}
-                    onNavigate={onNavigate}
-                    refreshKey={rentalInterestRefreshKey}
-                  />
+                  <AppLink className="tenant-panel-link" href="/tenant?view=interests" onNavigate={onNavigate}>Manage my registrations</AppLink>
                 </div>
+              )}
+              {activeView === "interests" && (
+                <TenantRentalInterestsPanel accessToken={accessToken} onNavigate={onNavigate} refreshKey={rentalInterestRefreshKey} />
               )}
               {activeView === "profile" && (
                 <TenantRentalProfilePage
@@ -809,7 +736,7 @@ export default function DashboardPage({
                   {activeView === "overview" && (
                     <button
                       className="tenant-panel-link"
-                      onClick={() => setActiveView("activity")}
+                      onClick={() => selectView("activity")}
                       type="button"
                     >
                       View rental activity
@@ -915,7 +842,7 @@ export default function DashboardPage({
                                     href={`/listings/${contactRequest.listing_id}`}
                                     onNavigate={onNavigate}
                                   >
-                                    Room listing #{contactRequest.listing_id}
+                                    {contactRequest.listing_title?.trim() || "View room for this enquiry"}
                                   </AppLink>
                                   <time dateTime={contactRequest.requested_at}>
                                     Sent {formatDate(contactRequest.requested_at)}
@@ -1091,7 +1018,7 @@ export default function DashboardPage({
                   {activeView === "overview" && (
                     <button
                       className="tenant-panel-link"
-                      onClick={() => setActiveView("saved")}
+                      onClick={() => selectView("saved")}
                       type="button"
                     >
                       Saved accommodation
@@ -1174,7 +1101,7 @@ export default function DashboardPage({
                   {activeView === "overview" && savedListings.length > 3 && (
                     <button
                       className="tenant-panel-link"
-                      onClick={() => setActiveView("saved")}
+                      onClick={() => selectView("saved")}
                       type="button"
                     >
                       View all saved rooms
@@ -1206,7 +1133,7 @@ export default function DashboardPage({
                   Vacancy and saved-search alerts appear in your notifications.
                   <button
                     className="tenant-panel-link"
-                    onClick={() => setActiveView("notifications")}
+                    onClick={() => selectView("notifications")}
                     type="button"
                   >
                     Review vacancy alerts
@@ -1317,7 +1244,7 @@ export default function DashboardPage({
               </section>
             </div>
 
-            <aside className="tenant-side-column">
+            <aside className="tenant-side-column" hidden={activeView !== "profile"}>
               <section
                 aria-labelledby="profile-heading"
                 className="tenant-panel tenant-profile-panel"

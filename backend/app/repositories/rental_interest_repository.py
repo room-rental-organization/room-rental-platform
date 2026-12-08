@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload, lazyload, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, lazyload, selectinload
 
 from app.models.amenity import Amenity
 from app.models.listing import Listing
@@ -90,12 +90,14 @@ class RentalInterestRepository:
             )
         return self._db.scalar(statement)
 
+    # Future-interest reads use listing facts available before the inventory migration.
     def list_public_opportunities(self) -> list[RentalInterestOpportunity]:
         statement = (
             select(RentalInterestOpportunity)
             .options(
-                joinedload(RentalInterestOpportunity.listing).selectinload(
-                    Listing.amenities,
+                joinedload(RentalInterestOpportunity.listing).options(
+                    defer(Listing.rentable_space_id),
+                    selectinload(Listing.amenities),
                 ),
             )
             .order_by(
@@ -110,8 +112,9 @@ class RentalInterestRepository:
         statement = (
             select(RentalInterestOpportunity)
             .options(
-                joinedload(RentalInterestOpportunity.listing).selectinload(
-                    Listing.amenities,
+                joinedload(RentalInterestOpportunity.listing).options(
+                    defer(Listing.rentable_space_id),
+                    selectinload(Listing.amenities),
                 ),
             )
             .where(RentalInterestOpportunity.status == "open")
@@ -134,8 +137,9 @@ class RentalInterestRepository:
                 == RentalInterestOpportunity.listing_id,
             )
             .options(
-                joinedload(RentalInterestOpportunity.listing).selectinload(
-                    Listing.amenities,
+                joinedload(RentalInterestOpportunity.listing).options(
+                    defer(Listing.rentable_space_id),
+                    selectinload(Listing.amenities),
                 ),
             )
             .where(Listing.landlord_id == landlord_id)
@@ -226,7 +230,7 @@ class RentalInterestRepository:
             .options(
                 joinedload(RentalInterest.opportunity).joinedload(
                     RentalInterestOpportunity.listing,
-                ),
+                ).defer(Listing.rentable_space_id),
                 selectinload(RentalInterest.required_amenities),
                 selectinload(RentalInterest.history),
             )
@@ -265,7 +269,7 @@ class RentalInterestRepository:
             .options(
                 joinedload(RentalInterest.opportunity).joinedload(
                     RentalInterestOpportunity.listing,
-                ),
+                ).defer(Listing.rentable_space_id),
                 joinedload(RentalInterest.tenant),
                 selectinload(RentalInterest.required_amenities),
                 selectinload(RentalInterest.history),

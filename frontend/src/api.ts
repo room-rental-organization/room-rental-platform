@@ -1563,6 +1563,12 @@ export function getMyProfile(accessToken: string): Promise<UserProfile> {
   });
 }
 
+export function getMyTenantRentalProfile(accessToken: string): Promise<TenantRentalProfile> {
+  return requestJson<TenantRentalProfile>("/api/v1/users/me/rental-profile", {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+}
+
 export function createMyTenantRentalProfile(
   accessToken: string,
 ): Promise<TenantRentalProfile> {
@@ -2206,16 +2212,17 @@ export function updateSavedSearchAlerts(
   );
 }
 
-export function getMySavedListings(accessToken: string): Promise<Listing[]> {
+export function getMySavedListings(accessToken: string, signal?: AbortSignal): Promise<Listing[]> {
   return requestJson<Listing[]>("/api/v1/users/me/saved-listings", {
+    signal,
     headers: {
       Authorization: "Bearer " + accessToken,
     },
   });
 }
 
-export function getPublicInterestOpportunities(): Promise<InterestOpportunity[]> {
-  return requestJson<InterestOpportunity[]>("/api/v1/interest-opportunities");
+export function getPublicInterestOpportunities(signal?: AbortSignal): Promise<InterestOpportunity[]> {
+  return requestJson<InterestOpportunity[]>("/api/v1/interest-opportunities", { signal });
 }
 
 export function getMyInterestOpportunities(
@@ -2274,8 +2281,10 @@ export function createRentalInterest(
 
 export function getMyRentalInterests(
   accessToken: string,
+  signal?: AbortSignal,
 ): Promise<RentalInterest[]> {
   return requestJson<RentalInterest[]>("/api/v1/users/me/rental-interests", {
+    signal,
     headers: { Authorization: "Bearer " + accessToken },
   });
 }
@@ -2661,6 +2670,8 @@ export type InventoryRoom = {
 export type RoomRentalState = {
   as_of_date: string;
   listing_status: "pending" | "active" | "taken" | "expired" | "removed" | "draft" | "closed" | null;
+  listing_room_type?: string | null;
+  listing_monthly_rent?: string | null;
   active_vacancy: {
     vacancy_id: number;
     status: "upcoming" | "open" | "paused";
@@ -3976,9 +3987,10 @@ export async function downloadAdminTrustVerificationEvidence(
 
 export function getListingTrustSummary(
   listingId: number,
+  signal?: AbortSignal,
 ): Promise<ListingTrustSummary> {
   return requestJson<ListingTrustSummary>(
-    `/api/v1/listings/${listingId}/trust`,
+    `/api/v1/listings/${listingId}/trust`, { signal },
   );
 }
 

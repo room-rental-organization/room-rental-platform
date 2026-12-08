@@ -9,12 +9,16 @@ export type GoogleAddressSelection = {
   displayAddress: string | null;
   latitude: number;
   longitude: number;
+  suburb: string | null;
+  city: string | null;
+  postalCode: string | null;
 };
 
 type GoogleAddressSearchProps = {
   value: string;
   onChange: (value: string) => void;
   onResultSelected: (result: GoogleAddressSelection) => void;
+  includeAddressComponents?: boolean;
 };
 
 function getErrorMessage(error: unknown): string {
@@ -27,6 +31,7 @@ export default function GoogleAddressSearch({
   value,
   onChange,
   onResultSelected,
+  includeAddressComponents = false,
 }: GoogleAddressSearchProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onChangeRef = useRef(onChange);
@@ -95,13 +100,15 @@ export default function GoogleAddressSearch({
       }
     }
 
+    let selectionRevision = 0;
     async function selectPlace(
       event: google.maps.places.PlacePredictionSelectEvent,
     ): Promise<void> {
+      const selection = ++selectionRevision;
       try {
         const place = event.placePrediction.toPlace();
         await place.fetchFields({
-          fields: ["id", "formattedAddress", "location"],
+          fields: ["id", "formattedAddress", "location", ...(includeAddressComponents ? ["addressComponents"] : [])],
         });
         const location = place.location?.toJSON();
         if (
@@ -113,11 +120,12 @@ export default function GoogleAddressSearch({
           throw new Error("Google Maps did not return a location for this place.");
         }
 
-        const address =
-          place.formattedAddress?.trim() || valueRef.current.trim();
+        if (!active || selection !== selectionRevision) return;
+        const address = place.formattedAddress?.trim() || (includeAddressComponents ? "" : valueRef.current.trim());
         if (!address) {
           throw new Error("Enter an address before selecting a Google result.");
         }
+        const component = (...types: string[]) => types.map((type) => place.addressComponents?.find((item) => item.types.includes(type))?.longText?.trim()).find(Boolean) ?? null;
         onChangeRef.current(address);
         onResultSelectedRef.current({
           placeId: place.id,
@@ -125,9 +133,12 @@ export default function GoogleAddressSearch({
           displayAddress: place.formattedAddress ?? null,
           latitude: location.lat,
           longitude: location.lng,
+          suburb: component("sublocality_level_1", "sublocality", "neighborhood"),
+          city: component("locality", "postal_town"),
+          postalCode: component("postal_code"),
         });
       } catch (error: unknown) {
-        if (active) {
+        if (active && selection === selectionRevision) {
           setErrorMessage(getErrorMessage(error));
         }
       }

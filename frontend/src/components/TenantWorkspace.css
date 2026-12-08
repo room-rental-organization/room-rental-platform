@@ -1,0 +1,21 @@
+.tenant-workspace { grid-template-columns: 200px minmax(0, 1fr); }
+.tenant-workspace .workspace-rail nav { margin-top: 14px; }
+.tenant-workspace #workspace-content > .accommodation-market,
+.tenant-workspace #workspace-content > .accommodation-detail {
+  min-height: auto;
+  padding: var(--workspace-gap) !important;
+}
+.tenant-workspace #workspace-content > .tenant-workspace-page {
+  background: transparent;
+  padding: var(--workspace-gap) !important;
+}
+.tenant-workspace .tenant-content-grid { display: block; }
+.tenant-workspace .tenant-overview-sections { display: grid; gap: 12px; }
+.tenant-workspace .tenant-side-column { display: grid; gap: 12px; margin-top: 12px; }
+.tenant-workspace .tenant-dashboard { max-width: none !important; margin: 0; }
+.tenant-workspace .tenant-panel { margin-bottom: 12px; }
+.tenant-workspace .tenant-activity-primary { min-width: 0; }
+@media(max-width: 900px) {
+  .tenant-workspace .workspace-rail nav { grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; }
+  .tenant-workspace .workspace-rail nav a { text-align: center; line-height: 1.12; min-height: 53px; }
+}

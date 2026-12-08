@@ -12,6 +12,8 @@ import {
   type InventorySummary,
 } from "../api";
 import AppLink from "../components/AppLink";
+import type { Area } from "../types/listing";
+import { roomTypeLabel } from "../components/accommodationPresentation";
 import { useInventoryQuery, type InventoryResult } from "./useInventoryQuery";
 import { roomVacancyAction } from "./inventoryVacancyActions";
 import { Pagination, usePageCursor } from "./InventoryPagination";
@@ -45,6 +47,7 @@ type Metric = { label: string; value: number; emphasis?: "review" };
 const PROPERTY_PAGE_SIZE = 6;
 const ROOM_PAGE_SIZE = 12;
 const numberFormat = new Intl.NumberFormat("en-ZA");
+const roomRentFormat = new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR" });
 
 function RequestFeedback({
   result,
@@ -95,8 +98,8 @@ function Metrics({ values }: { values: Metric[] }) {
 }
 
 export function ManagedSpaceUsage({
-  accessToken, onNavigate, onSignOut, refreshVersion,
-}: Pick<WorkspaceProps, "accessToken" | "onNavigate" | "onSignOut"> & { refreshVersion: number }) {
+  accessToken, onNavigate, onSignOut, refreshVersion, compact = false,
+}: Pick<WorkspaceProps, "accessToken" | "onNavigate" | "onSignOut"> & { refreshVersion: number; compact?: boolean }) {
   const readSummary = useCallback(
     (signal: AbortSignal) => getMyInventorySummary(accessToken, undefined, signal),
     [accessToken, refreshVersion],
@@ -113,12 +116,16 @@ export function ManagedSpaceUsage({
       <div className="inventory-section-heading">
         <div>
           <h2 className="inventory-section-title" id="managed-space-usage-heading">Managed space usage</h2>
-          <p>Each non-archived room counts once, including occupied, vacant, upcoming, unadvertised and provisional rooms.</p>
+          {!compact && <p>Each non-archived room counts once, including occupied, vacant, upcoming, unadvertised and provisional rooms.</p>}
         </div>
-        <AppLink className="inventory-link" href={PROPERTIES_PATH} onNavigate={onNavigate}>Manage properties</AppLink>
+        {!compact && <AppLink className="inventory-link" href={PROPERTIES_PATH} onNavigate={onNavigate}>Manage properties</AppLink>}
       </div>
       {data === null ? <RequestFeedback {...summary} label="managed space usage" onSignOut={onSignOut} /> : (
         <>
+          {compact && <p className="workspace-metric" aria-label={numberFormat.format(data.active_managed_spaces) + " total managed spaces"}>{numberFormat.format(data.active_managed_spaces)}</p>}
+          <details className="workspace-disclosure" open={compact ? undefined : true}>
+            <summary>Usage details{data.reconciliation_incomplete ? " · Needs review" : ""}</summary>
+            {compact && <p>Includes occupied, vacant, upcoming, unadvertised and provisional rooms. Archived rooms are separate.</p>}
           <Metrics values={[
             { label: "Total managed spaces", value: data.active_managed_spaces },
             { label: "Archived spaces", value: data.archived_spaces },
@@ -141,6 +148,7 @@ export function ManagedSpaceUsage({
               </div>
             </aside>
           )}
+          </details>
         </>
       )}
     </section>
@@ -328,6 +336,7 @@ function RoomCard({
   const state = room.rental_state;
   const action = roomVacancyAction(room, actionsAllowed);
   const vacancy = state?.active_vacancy;
+  const advertisedRent = state?.listing_monthly_rent;
   const listingUnavailable = state?.reconciliation_reasons.some(
     (reason) => reason === "listing_ownership_mismatch" || reason === "legacy_listing_missing",
   );
@@ -344,6 +353,9 @@ function RoomCard({
       <div className="inventory-card-heading">
         <div>
           <h3>{room.name}</h3>
+          {room.space_key && <p className="inventory-location">Reference {room.space_key}</p>}
+          {state?.listing_room_type && <p className="inventory-location">{roomTypeLabel(state.listing_room_type)}{advertisedRent != null && Number.isFinite(Number(advertisedRent))
+            ? ` · ${roomRentFormat.format(Number(advertisedRent))} per room / month` : ""}</p>}
           {room.listing_id !== null && (action.kind !== "link" || action.href !== listingManagementPath(room.listing_id)) && (
             <AppLink
               aria-label={"Open linked listing for " + room.name}
@@ -384,7 +396,7 @@ function RoomCard({
       </dl>
       <div className="inventory-actions">
         {action.kind === "link" ? (
-          <AppLink className="primary-button" href={action.href} onNavigate={onNavigate}>{action.label}</AppLink>
+          <AppLink className="primary-button" href={action.href} onNavigate={onNavigate}>{action.label === "Create advertisement" ? "Advertise room" : action.label}</AppLink>
         ) : onCreateVacancy !== undefined && (
           <button className="primary-button" type="button" disabled={vacancyLoadingId != null}
             onClick={() => onCreateVacancy(room)}>
@@ -392,14 +404,19 @@ function RoomCard({
           </button>
         )}
         {actionsAllowed && room.archived_at === null && (
-          <AppLink className="inventory-link" href={inventoryRoomPath(room.rentable_space_id) + "/edit"} onNavigate={onNavigate}>
-            Edit room name
-          </AppLink>
-        )}
-        {actionsAllowed && isEligibleAdvertisementRoom(room) && (
-          <AppLink className="inventory-link" href={duplicateAdvertisementPath(room.rentable_space_id)} onNavigate={onNavigate}>
-            Duplicate Advertisement Details
-          </AppLink>
+          <details className="workspace-disclosure">
+            <summary>More room actions</summary>
+            <div className="inventory-actions">
+              <AppLink className="inventory-link" href={inventoryRoomPath(room.rentable_space_id) + "/edit"} onNavigate={onNavigate}>
+                Edit room name
+              </AppLink>
+              {isEligibleAdvertisementRoom(room) && (
+                <AppLink className="inventory-link" href={duplicateAdvertisementPath(room.rentable_space_id)} onNavigate={onNavigate}>
+                  Duplicate Advertisement Details
+                </AppLink>
+              )}
+            </div>
+          </details>
         )}
       </div>
     </li>
@@ -412,6 +429,7 @@ function RoomList({
 }: WorkspaceProps & { propertyId?: number; actionsAllowed?: boolean }) {
   const pager = usePageCursor();
   const cursor = pager.cursor;
+  const [roomFilter, setRoomFilter] = useState("");
   const fetchRooms = useCallback(
     (signal: AbortSignal) => getMyInventoryRooms(
       accessToken,
@@ -421,13 +439,18 @@ function RoomList({
     [accessToken, propertyId, cursor, rentalRefresh],
   );
   const rooms = useInventoryQuery(fetchRooms);
+  const roomItems = rooms.result.status === "success" ? rooms.result.data.items : [];
+  const visibleRooms = roomItems.filter((room) => [room.name, room.space_key ?? ""].some((text) =>
+    text.toLocaleLowerCase().includes(roomFilter.trim().toLocaleLowerCase())));
 
   return (
     <section aria-labelledby="inventory-rooms-heading">
       <div className="inventory-section-heading">
         <div>
           <h2 className="inventory-section-title" id="inventory-rooms-heading">Rooms</h2>
-          <p>Vacancy and recorded occupancy can overlap.</p>
+          {roomItems.length > 0 && <label className="workspace-filter">Find a room on this page
+            <input type="search" value={roomFilter} onChange={(event) => setRoomFilter(event.target.value)} />
+          </label>}
         </div>
       </div>
       {rooms.result.status !== "success" ? (
@@ -438,9 +461,11 @@ function RoomList({
             <div className="inventory-panel inventory-empty">
               <h3>{propertyId === undefined ? "No rooms awaiting property confirmation" : "No rooms linked to this property"}</h3>
             </div>
+          ) : visibleRooms.length === 0 ? (
+            <p role="status">No rooms on this page match your search.</p>
           ) : (
             <ul className="inventory-room-list" aria-label="Rooms">
-              {rooms.result.data.items.map((room) => (
+              {visibleRooms.map((room) => (
                 <RoomCard key={room.rentable_space_id} room={room} actionsAllowed={actionsAllowed}
                   onNavigate={onNavigate} onCreateVacancy={onCreateVacancy} vacancyLoadingId={vacancyLoadingId} />
               ))}
@@ -474,10 +499,7 @@ function PropertyOverview({
       {summary.result.status === "success" ? (
         <Metrics values={[
           { label: "Active rooms", value: summary.result.data.active_managed_spaces },
-          { label: "Archived rooms", value: summary.result.data.archived_spaces },
           ...rentalMetrics(summary.result.data),
-          { label: "Rooms with paused vacancies", value: summary.result.data.spaces_with_paused_vacancies },
-          { label: "Rooms without a listing", value: summary.result.data.unlinked_spaces },
         ]} />
       ) : <RequestFeedback {...summary} label="property overview" onSignOut={onSignOut} />}
     </section>
@@ -511,12 +533,16 @@ function PropertyDetails(props: WorkspaceProps & { propertyId: number; areas: Ar
         <div className="inventory-management">
           {details.archived_at === null && (
             <>
-              <AppLink className="primary-button" href={propertyPath(propertyId) + "/rooms/new"} onNavigate={onNavigate}>Add Room</AppLink>
-              <AppLink className="inventory-link" href={registerSimilarRoomPath(propertyId)} onNavigate={onNavigate}>Register Similar Room</AppLink>
-              <AppLink className="inventory-link" href={bulkRoomRegistrationPath(propertyId)} onNavigate={onNavigate}>Add Multiple Rooms</AppLink>
+              <AppLink className="primary-button" href={bulkRoomRegistrationPath(propertyId)} onNavigate={onNavigate}>Add Multiple Rooms</AppLink>
               <AppLink className="inventory-link" href={bulkAdvertisementsPath(propertyId)} onNavigate={onNavigate}>Prepare Multiple Advertisements</AppLink>
-              <AppLink className="inventory-link" href={bulkVacanciesPath(propertyId)} onNavigate={onNavigate}>Prepare Upcoming Vacancies</AppLink>
-              <AppLink className="inventory-link" href={propertyPath(propertyId) + "/edit"} onNavigate={onNavigate}>Edit property</AppLink>
+              <details className="workspace-disclosure"><summary>More property actions</summary>
+                <div className="inventory-actions">
+                  <AppLink className="inventory-link" href={propertyPath(propertyId) + "/rooms/new"} onNavigate={onNavigate}>Add Room</AppLink>
+                  <AppLink className="inventory-link" href={registerSimilarRoomPath(propertyId)} onNavigate={onNavigate}>Register Similar Room</AppLink>
+                  <AppLink className="inventory-link" href={bulkVacanciesPath(propertyId)} onNavigate={onNavigate}>Prepare Upcoming Vacancies</AppLink>
+                  <AppLink className="inventory-link" href={propertyPath(propertyId) + "/edit"} onNavigate={onNavigate}>Edit property</AppLink>
+                </div>
+              </details>
             </>
           )}
           <AppLink className="inventory-link" href="/landlord/rooms" onNavigate={onNavigate}>Manage listings <span aria-hidden="true">→</span></AppLink>
@@ -529,9 +555,10 @@ function PropertyDetails(props: WorkspaceProps & { propertyId: number; areas: Ar
   );
 }
 
-function BulkPropertyView({ accessToken, propertyId, onNavigate, onSignOut, onBulkVacanciesSaved, kind }: WorkspaceProps & {
+function BulkPropertyView({ accessToken, propertyId, onNavigate, onSignOut, onBulkVacanciesSaved, kind, knownAreas }: WorkspaceProps & {
   propertyId: number;
   kind: "bulk-rooms" | "bulk-advertisements" | "bulk-vacancies";
+  knownAreas?: Area[];
 }) {
   const fetchProperty = useCallback(
     (signal: AbortSignal) => getMyProperty(accessToken, propertyId, signal),
@@ -561,9 +588,9 @@ function BulkPropertyView({ accessToken, propertyId, onNavigate, onSignOut, onBu
   if (kind === "bulk-vacancies") return <InventoryBulkVacancies accessToken={accessToken} propertyId={propertyId}
     propertyName={details.name} onNavigate={onNavigate} onSignOut={onSignOut} onSaved={onBulkVacanciesSaved} />;
   return kind === "bulk-advertisements"
-    ? <InventoryBulkAdvertisements accessToken={accessToken} propertyId={details.property_id} propertyName={details.name}
+    ? <InventoryBulkAdvertisements accessToken={accessToken} propertyId={details.property_id} propertyName={details.name} propertyAreaId={details.area_id}
         onNavigate={onNavigate} onSignOut={onSignOut} />
-    : <InventoryBulkRegistration {...{ accessToken, property: details, onNavigate, onSignOut }} />;
+    : <InventoryBulkRegistration {...{ accessToken, property: details, onNavigate, onSignOut, knownAreas }} />;
 }
 
 export default function LandlordInventoryPage({
@@ -581,7 +608,7 @@ export default function LandlordInventoryPage({
     if (props.vacancyFeedback) feedback.current?.focus({ preventScroll: true });
   }, [props.vacancyFeedback]);
 
-  const showLocations = view.kind === "portfolio" || view.kind === "property";
+  const showLocations = view.kind === "portfolio" || view.kind === "property" || view.kind === "bulk-rooms";
   const fetchAreas = useCallback(
     (signal: AbortSignal) => showLocations ? getAreas(undefined, signal) : Promise.resolve([]),
     [showLocations],
@@ -640,7 +667,7 @@ export default function LandlordInventoryPage({
       )}
       {(view.kind === "bulk-rooms" || view.kind === "bulk-advertisements" || view.kind === "bulk-vacancies") && (
         <BulkPropertyView key={props.accessToken + ":" + viewKey} {...props}
-          propertyId={view.propertyId} kind={view.kind} />
+          propertyId={view.propertyId} kind={view.kind} knownAreas={areaData ?? undefined} />
       )}
       {view.kind === "property" && <PropertyDetails key={view.propertyId} {...props} propertyId={view.propertyId} areas={areaNames} />}
       {view.kind === "duplicate-target" && (

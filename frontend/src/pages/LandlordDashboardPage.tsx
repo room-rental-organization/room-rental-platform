@@ -24,13 +24,9 @@ import {
   withdrawListing,
   getMyVacancies,
   getMyVacancySummary,
-  getMyLeadSummary,
-  getMyTrustVerifications,
   type ContactRequest,
   type InventoryRoomRead,
-  type LeadConversionSummary,
   type ListingAvailability,
-  type TrustVerificationRequest,
   type UserProfile,
   type Vacancy,
   type VacancySummary,
@@ -52,6 +48,7 @@ import type {
   Listing,
   ListingCreateRequest,
 } from "../types/listing";
+import { MoreDestinations, WorkspaceHeader } from "../components/LandlordWorkspace";
 import LandlordInventoryPage, { ManagedSpaceUsage, type InventoryView } from "./LandlordInventoryPage";
 import { duplicateTargetPath, focusedVacancyPath, listingManagementPath, propertyPath, PROPERTIES_PATH } from "./inventoryRoutes";
 import AdvertisementSaveFeedback from "./AdvertisementSaveFeedback";
@@ -75,6 +72,7 @@ type LandlordDashboardPageProps = {
   advertiseRoomId?: number;
   duplicateAdvertisement?: { roomId: number; sourceId?: number };
   draftToEditId?: number;
+  locationSearch?: string;
   focusedVacancy?: { vacancyId: number; propertyId: number };
 };
 
@@ -102,6 +100,8 @@ type DashboardView =
   | "vacancies"
   | "enquiries"
   | "leads"
+  | "matches"
+  | "more"
   | "future"
   | "performance"
   | "account"
@@ -206,10 +206,12 @@ export default function LandlordDashboardPage({
   duplicateAdvertisement,
   draftToEditId,
   focusedVacancy,
+  locationSearch = "",
 }: LandlordDashboardPageProps) {
   const [activeView, setActiveView] = useState<DashboardView>(advertiseRoomId === undefined ? initialView : "editor");
   const showInventory = inventoryView !== undefined;
   const duplicating = duplicateAdvertisement !== undefined;
+  const propertyAdvert = advertiseRoomId !== undefined && !duplicating;
   const duplicateSave = useDuplicateAdvertisementSave(accessToken, duplicateAdvertisement?.roomId);
   const [chosenSource, setChosenSource] = useState(duplicateAdvertisement?.sourceId ?? null);
   const [appliedSource, setAppliedSource] = useState<number | null>(null);
@@ -225,7 +227,7 @@ export default function LandlordDashboardPage({
     const { data: room } = await getMyInventoryRoom(accessToken, advertiseRoomId, signal);
     const parent = isEligibleAdvertisementRoom(room) && room.property_id !== null
       ? (await getMyProperty(accessToken, room.property_id, signal)).data : null;
-    return { room, ready: parent !== null && parent.archived_at === null };
+    return { room, property: parent, ready: parent !== null && parent.archived_at === null };
   }, [accessToken, advertiseRoomId]);
   const advertRoomQuery = useInventoryQuery(loadAdvertRoom);
   const advertSelection = advertRoomQuery.result.status === "success" ? advertRoomQuery.result.data : null;
@@ -263,6 +265,29 @@ export default function LandlordDashboardPage({
   const [areaSearchError, setAreaSearchError] = useState<string | null>(null);
   const [amenities, setAmenities] = useState<Amenity[]>([]);
   const [form, setForm] = useState<ListingFormFields>(emptyForm);
+  const seededPropertyRoom = useRef<number | null>(null);
+  const propertyArea = areas.find(({ area_id }) => area_id === advertSelection?.property?.area_id);
+  useEffect(() => {
+    if (!propertyAdvert || !advertSelection?.ready || seededPropertyRoom.current === advertSelection.room.rentable_space_id) return;
+    seededPropertyRoom.current = advertSelection.room.rentable_space_id;
+    setForm((current) => ({ ...current, title: current.title || advertSelection.room.name }));
+  }, [propertyAdvert, advertSelection]);
+  useEffect(() => {
+    if (!propertyAdvert || !advertSelection?.ready || advertSelection.property?.area_id == null) return;
+    const areaId = advertSelection.property.area_id;
+    const controller = new AbortController();
+    void getAreas(undefined, controller.signal).then((items) => {
+      if (controller.signal.aborted) return;
+      const area = items.find(({ area_id }) => area_id === areaId);
+      if (!area) return;
+      setAreas(items);
+      setForm((current) => ({ ...current, areaName: area.name, address: area.name, googlePlaceId: null, latitude: null, longitude: null }));
+      setReviewedSuggestions(false);
+    }).catch(() => {
+      if (!controller.signal.aborted) setNotice("The property locality could not be loaded. Enter an approved locality or update the property before continuing.");
+    });
+    return () => controller.abort();
+  }, [propertyAdvert, advertSelection]);
   const [mapSearchAddress, setMapSearchAddress] = useState("");
   const [editingListingId, setEditingListingId] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -300,14 +325,17 @@ export default function LandlordDashboardPage({
   const [editingVacancyRecord, setEditingVacancyRecord] =
     useState<Vacancy | null>(null);
   const [vacancyRefreshVersion, setVacancyRefreshVersion] = useState(0);
-  const [notificationVacancyId, setNotificationVacancyId] = useState<
-    number | null
-  >(null);
-  const [notificationLeadId, setNotificationLeadId] = useState<number | null>(
-    null,
-  );
+  const query = new URLSearchParams(locationSearch);
+  const requestedId = (name: string) => {
+    const id = Number(query.get(name));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  };
+  const notificationVacancyId = requestedId("vacancy");
+  const notificationLeadId = requestedId("lead");
+  const notificationEnquiryId = requestedId("enquiry");
   const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
   const [overviewVacancies, setOverviewVacancies] = useState<Vacancy[]>([]);
+  const [upcomingError, setUpcomingError] = useState<string | null>(null);
   const [overviewVacancySummary, setOverviewVacancySummary] =
     useState<VacancySummary | null>(null);
   const [isLoadingOverviewVacancies, setIsLoadingOverviewVacancies] =
@@ -315,18 +343,6 @@ export default function LandlordDashboardPage({
   const [overviewVacancyError, setOverviewVacancyError] = useState<
     string | null
   >(null);
-  const [overviewLeadSummary, setOverviewLeadSummary] =
-    useState<LeadConversionSummary | null>(null);
-  const [isLoadingOverviewLeads, setIsLoadingOverviewLeads] = useState(true);
-  const [overviewLeadError, setOverviewLeadError] = useState<string | null>(
-    null,
-  );
-  const [trustRequests, setTrustRequests] = useState<
-    TrustVerificationRequest[] | null
-  >(null);
-  const [trustError, setTrustError] = useState<string | null>(null);
-  const [isLoadingTrust, setIsLoadingTrust] = useState(true);
-
   useEffect(() => {
     setQuickLoadingId(null);
     return () => {
@@ -382,39 +398,16 @@ export default function LandlordDashboardPage({
     }
   }, [vacancyFormCheck.kind]);
 
-  function openWorkspace(view: DashboardView): void {
-    if (showInventory || advertiseRoomId !== undefined || draftToEditId !== undefined || focusedVacancy !== undefined) {
-      const path = view === "overview" ? "/landlord"
-        : view === "listings" ? "/landlord/rooms"
-        : view === "vacancies" ? "/landlord/vacancies"
-        : "/landlord#" + view;
-      onNavigate(path);
-      return;
-    }
-    setActiveView(view);
-    if (view === "overview") {
-      setOverviewRefreshVersion((version) => version + 1);
-    }
-    window.scrollTo({ top: 0 });
+  function openNotificationEnquiry(requestId: number) {
+    onNavigate("/landlord?enquiry=" + requestId + "#enquiries");
   }
 
-  function openNotificationEnquiry(requestId: number): void {
-    openWorkspace("enquiries");
-    window.requestAnimationFrame(() => {
-      document
-        .getElementById(`landlord-contact-request-${requestId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+  function openNotificationVacancy(vacancyId: number) {
+    onNavigate("/landlord/vacancies?vacancy=" + vacancyId);
   }
 
-  function openNotificationVacancy(vacancyId: number): void {
-    setNotificationVacancyId(vacancyId);
-    openWorkspace("vacancies");
-  }
-
-  function openNotificationLead(leadId: number): void {
-    setNotificationLeadId(leadId);
-    openWorkspace("leads");
+  function openNotificationLead(leadId: number) {
+    onNavigate("/landlord?lead=" + leadId + "#leads");
   }
 
   async function refreshListings(): Promise<void> {
@@ -423,7 +416,7 @@ export default function LandlordDashboardPage({
 
   useEffect(() => {
     const query = form.areaName.trim();
-    if (query.length < 2) {
+    if (query.length < 2 || (propertyAdvert && propertyArea?.name === query)) {
       setAreaSuggestions([]);
       setAreaSearchError(null);
       return;
@@ -449,22 +442,20 @@ export default function LandlordDashboardPage({
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [form.areaName]);
+  }, [form.areaName, propertyAdvert, propertyArea]);
 
   useEffect(() => {
     if (showInventory) return;
     let active = true;
 
     async function loadDashboard(): Promise<void> {
+      if (duplicating) {
+        setIsLoading(false);
+        return;
+      }
       try {
-        const [myListings, availableAmenities] = await Promise.all([
-          duplicating ? Promise.resolve([]) : getMyListings(accessToken),
-          getAmenities(),
-        ]);
-        if (active) {
-          setListings(myListings);
-          setAmenities(availableAmenities);
-        }
+        const myListings = await getMyListings(accessToken);
+        if (active) setListings(myListings);
       } catch (error: unknown) {
         if (active) {
           setErrorMessage(getErrorMessage(error));
@@ -483,22 +474,28 @@ export default function LandlordDashboardPage({
   }, [accessToken, duplicating, showInventory]);
 
   useEffect(() => {
-    if (showInventory) return;
+    if (showInventory || activeView !== "editor") return;
+    let active = true;
+    void getAmenities().then((items) => {
+      if (active) setAmenities(items);
+    }).catch((error: unknown) => {
+      if (active) setErrorMessage(getErrorMessage(error));
+    });
+    return () => { active = false; };
+  }, [activeView, showInventory]);
+
+  useEffect(() => {
+    if (showInventory || activeView !== "overview") return;
     let active = true;
     async function loadOverviewVacancies(): Promise<void> {
       setIsLoadingOverviewVacancies(true);
       setOverviewVacancyError(null);
+      setUpcomingError(null);
       setOverviewVacancies([]);
       setOverviewVacancySummary(null);
       try {
-        const [vacancies, summary] = await Promise.all([
-          getMyVacancies(accessToken),
-          getMyVacancySummary(accessToken),
-        ]);
-        if (active) {
-          setOverviewVacancies(vacancies);
-          setOverviewVacancySummary(summary);
-        }
+        const summary = await getMyVacancySummary(accessToken);
+        if (active) setOverviewVacancySummary(summary);
       } catch (error: unknown) {
         if (active) {
           setOverviewVacancyError(getErrorMessage(error));
@@ -510,65 +507,15 @@ export default function LandlordDashboardPage({
       }
     }
     void loadOverviewVacancies();
+    void getMyVacancies(accessToken).then((vacancies) => {
+      if (active) setOverviewVacancies(vacancies);
+    }).catch((error: unknown) => {
+      if (active) setUpcomingError(getErrorMessage(error));
+    });
     return () => {
       active = false;
     };
-  }, [accessToken, overviewRefreshVersion, showInventory]);
-
-  useEffect(() => {
-    if (showInventory) return;
-    let active = true;
-    async function loadOverviewLeads(): Promise<void> {
-      setIsLoadingOverviewLeads(true);
-      setOverviewLeadError(null);
-      setOverviewLeadSummary(null);
-      try {
-        const summary = await getMyLeadSummary(accessToken);
-        if (active) {
-          setOverviewLeadSummary(summary);
-        }
-      } catch (error: unknown) {
-        if (active) {
-          setOverviewLeadError(getErrorMessage(error));
-        }
-      } finally {
-        if (active) {
-          setIsLoadingOverviewLeads(false);
-        }
-      }
-    }
-    void loadOverviewLeads();
-    return () => {
-      active = false;
-    };
-  }, [accessToken, overviewRefreshVersion, showInventory]);
-
-  useEffect(() => {
-    if (showInventory) return;
-    let active = true;
-    async function loadTrustRequests(): Promise<void> {
-      setIsLoadingTrust(true);
-      setTrustError(null);
-      try {
-        const requests = await getMyTrustVerifications(accessToken);
-        if (active) {
-          setTrustRequests(requests);
-        }
-      } catch (error: unknown) {
-        if (active) {
-          setTrustError(getErrorMessage(error));
-        }
-      } finally {
-        if (active) {
-          setIsLoadingTrust(false);
-        }
-      }
-    }
-    void loadTrustRequests();
-    return () => {
-      active = false;
-    };
-  }, [accessToken, showInventory]);
+  }, [accessToken, activeView, overviewRefreshVersion, showInventory]);
 
   useEffect(() => {
     setAccountProfile(profile);
@@ -616,6 +563,13 @@ export default function LandlordDashboardPage({
     listing?.scrollIntoView({ block: "start" });
   }, [activeView, isLoading, showInventory]);
 
+  useEffect(() => {
+    if (activeView !== "enquiries" || isLoadingContactRequests || notificationEnquiryId === null) return;
+    const target = document.getElementById("landlord-contact-request-" + notificationEnquiryId);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+  }, [activeView, isLoadingContactRequests, notificationEnquiryId]);
+
   async function refreshContactRequests(): Promise<void> {
     setIsLoadingContactRequests(true);
     setContactRequestError(null);
@@ -644,7 +598,7 @@ export default function LandlordDashboardPage({
       setContactRequests((requests) =>
         requests.map((request) =>
           request.request_id === updatedRequest.request_id
-            ? { ...request, status: updatedRequest.status }
+            ? { ...request, ...updatedRequest }
             : request,
         ),
       );
@@ -782,7 +736,8 @@ export default function LandlordDashboardPage({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (listingSaveInFlight.current || (advertiseRoomId !== undefined && !advertSelection?.ready)) return;
+    if (listingSaveInFlight.current || (advertiseRoomId !== undefined && !advertSelection?.ready)
+      || (propertyAdvert && !reviewedSuggestions)) return;
     if (form.areaName.trim() === "") {
       setErrorMessage("Enter the area or suburb for this room.");
       return;
@@ -819,7 +774,8 @@ export default function LandlordDashboardPage({
     setNotice(null);
 
     try {
-      const area = await resolveArea(accessToken, form.areaName.trim());
+      const area = propertyAdvert && propertyArea?.name === form.areaName.trim()
+        ? propertyArea : await resolveArea(accessToken, form.areaName.trim());
       setAreas((current) =>
         current.some((existing) => existing.area_id === area.area_id)
           ? current
@@ -1177,31 +1133,14 @@ export default function LandlordDashboardPage({
       first.availability_date.localeCompare(second.availability_date),
     )
     .slice(0, 3);
-  const openVacancies = overviewVacancies.filter(
-    (vacancy) => vacancy.status === "open",
-  );
-  const recentlyFilledVacancies = overviewVacancies
-    .filter((vacancy) => vacancy.status === "filled")
-    .sort((first, second) =>
-      (second.completed_at ?? second.updated_at).localeCompare(
-        first.completed_at ?? first.updated_at,
-      ),
-    )
-    .slice(0, 3);
-  const trustStatus = trustRequests
-    ?.slice()
-    .sort((first, second) =>
-      second.updated_at.localeCompare(first.updated_at),
-    )[0]?.status;
+  const draftCount = listings.filter((item) => item.status === "draft").length;
+  const moderationCount = listings.filter((item) => item.status === "pending" || item.status === "rejected" || item.status === "removed").length;
 
   const normalizedListingSearch = listingSearch.trim().toLocaleLowerCase();
-  const landlordInitials = accountProfile.full_name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0]?.toLocaleUpperCase() ?? "")
-    .join("");
+  const listingStatusFilter = query.get("status") ?? "";
   const filteredListings = listings.filter((listing) => {
+    if (listingStatusFilter === "draft" && listing.status !== "draft") return false;
+    if (listingStatusFilter === "moderation" && !["pending", "rejected", "removed"].includes(listing.status)) return false;
     if (normalizedListingSearch === "") {
       return true;
     }
@@ -1229,23 +1168,27 @@ export default function LandlordDashboardPage({
     Exclude<DashboardView, "overview">,
     string
   > = {
-    listings: "Rooms",
+    listings: "Advertisements",
     vacancies: "Vacancies",
     enquiries: "Enquiries",
     leads: "Leads & Rentals",
+    matches: "Matches",
+    more: "More",
     future: "Future Tenant Interest",
     performance: "Performance",
     account: "Account & Settings",
     editor: duplicating ? "Duplicate Advertisement Details" : advertiseRoomId !== undefined ? "Create advertisement" : editingListingId === null ? "Add a room" : "Edit a room",
   };
   const workspaceDescriptions: Record<DashboardView, string> = {
-    overview: "A summary of vacancy status, upcoming availability and recent activity.",
+    overview: "See what needs attention across your properties.",
     listings: "Manage your existing rooms and their information.",
     vacancies:
       "Manage room availability, expected availability dates and vacancy lifecycle.",
     enquiries: "Review initial tenant requests linked to specific vacancies.",
     leads:
       "Track tenants from enquiry through contact, viewing, offer and final rental outcome.",
+    matches: "Review anonymous Ready-to-Move matches for open vacancies.",
+    more: "Manage your account and find additional workspace tools.",
     future:
       "Review tenants registered for accommodation that may become available later.",
     performance:
@@ -1426,155 +1369,6 @@ export default function LandlordDashboardPage({
           </section>
         </div>
       )}
-      <aside aria-label="Landlord workspace" className="landlord-sidebar">
-        <AppLink
-          aria-label="Room Rentals landlord dashboard"
-          className="landlord-brand"
-          href="/landlord"
-          onNavigate={onNavigate}
-        >
-          <span aria-hidden="true" className="landlord-brand-mark">
-            R
-          </span>
-          <span>
-            <strong>Room Rentals</strong>
-            <small>LANDLORD PORTAL</small>
-          </span>
-        </AppLink>
-        <nav aria-label="Dashboard sections" className="landlord-sidebar-nav">
-          <button
-            type="button"
-            aria-label="Dashboard"
-            title="Dashboard"
-            className={!showInventory && activeView === "overview" ? "active" : ""}
-            aria-current={!showInventory && activeView === "overview" ? "page" : undefined}
-            onClick={() => openWorkspace("overview")}
-          >
-            <span aria-hidden="true">▦</span> Dashboard
-          </button>
-          <p className="landlord-nav-label">WORKSPACE</p>
-          <AppLink
-            aria-label="My Properties"
-            title="My Properties"
-            href={PROPERTIES_PATH}
-            onNavigate={onNavigate}
-            className={showInventory || duplicating ? "active" : undefined}
-            aria-current={showInventory || duplicating ? "page" : undefined}
-          >
-            <span aria-hidden="true">&#9635;</span> My Properties
-          </AppLink>
-          <button
-            type="button"
-            aria-label="Rooms"
-            title="Rooms"
-            className={activeView === "listings" ? "active" : ""}
-            aria-current={activeView === "listings" ? "page" : undefined}
-            onClick={() => openWorkspace("listings")}
-          >
-            <span aria-hidden="true">⌂</span> Rooms
-          </button>
-          <button
-            type="button"
-            aria-label="Vacancies"
-            title="Vacancies"
-            className={activeView === "vacancies" ? "active" : ""}
-            aria-current={activeView === "vacancies" ? "page" : undefined}
-            onClick={() => openWorkspace("vacancies")}
-          >
-            <span aria-hidden="true">◷</span> Vacancies
-          </button>
-          <p className="landlord-nav-label">TENANT PIPELINE</p>
-          <button
-            type="button"
-            aria-label={
-              pendingRequestCount > 0
-                ? `Enquiries, ${pendingRequestCount} pending`
-                : "Enquiries"
-            }
-            title={
-              pendingRequestCount > 0
-                ? `Enquiries, ${pendingRequestCount} pending`
-                : "Enquiries"
-            }
-            className={activeView === "enquiries" ? "active" : ""}
-            aria-current={activeView === "enquiries" ? "page" : undefined}
-            onClick={() => openWorkspace("enquiries")}
-          >
-            <span aria-hidden="true">✉</span> Enquiries
-            {pendingRequestCount > 0 && (
-              <span className="landlord-nav-count">{pendingRequestCount}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Leads & Rentals"
-            title="Leads & Rentals"
-            className={activeView === "leads" ? "active" : ""}
-            aria-current={activeView === "leads" ? "page" : undefined}
-            onClick={() => openWorkspace("leads")}
-          >
-            <span aria-hidden="true">↗</span> Leads &amp; Rentals
-          </button>
-          <AppLink
-            aria-label="Messages"
-            title="Messages"
-            href="/conversations"
-            onNavigate={onNavigate}
-          >
-            <span aria-hidden="true">▤</span> Messages
-          </AppLink>
-          <button
-            type="button"
-            aria-label="Future Tenant Interest"
-            title="Future Tenant Interest"
-            className={activeView === "future" ? "active" : ""}
-            aria-current={activeView === "future" ? "page" : undefined}
-            onClick={() => openWorkspace("future")}
-          >
-            <span aria-hidden="true">⌛</span> Future Tenant Interest
-          </button>
-          <p className="landlord-nav-label">BUSINESS</p>
-          <button
-            type="button"
-            aria-label="Performance"
-            title="Performance"
-            className={activeView === "performance" ? "active" : ""}
-            aria-current={activeView === "performance" ? "page" : undefined}
-            onClick={() => openWorkspace("performance")}
-          >
-            <span aria-hidden="true">▥</span> Performance
-          </button>
-          <AppLink
-            aria-label="Trust & Verification"
-            title="Trust & Verification"
-            href="/landlord/trust"
-            onNavigate={onNavigate}
-          >
-            <span aria-hidden="true">✓</span> Trust &amp; Verification
-          </AppLink>
-          <button
-            type="button"
-            aria-label="Account & Settings"
-            title="Account & Settings"
-            className={activeView === "account" ? "active" : ""}
-            aria-current={activeView === "account" ? "page" : undefined}
-            onClick={() => openWorkspace("account")}
-          >
-            <span aria-hidden="true">⚙</span> Account &amp; Settings
-          </button>
-        </nav>
-        <div className="landlord-sidebar-bottom">
-          <AppLink href="/" onNavigate={onNavigate}>
-            Browse public rooms
-          </AppLink>
-          <AppLink href="/support" onNavigate={onNavigate}>
-            Support requests
-          </AppLink>
-          <button onClick={onSignOut} type="button">
-            <span aria-hidden="true">↪</span> Sign out
-          </button>
-        </div>
-      </aside>
       <section className="landlord-dashboard">
         {inventoryView !== undefined ? (
           <LandlordInventoryPage
@@ -1593,446 +1387,77 @@ export default function LandlordDashboardPage({
             view={inventoryView}
           />
         ) : <>
-        <header className="landlord-header">
-          <div className="landlord-welcome">
-            <span aria-hidden="true" className="landlord-welcome-avatar">
-              {landlordInitials}
-            </span>
-            <p className="eyebrow">LANDLORD WORKSPACE</p>
-            <h1>
-              {activeView === "overview"
-                ? `Good day, ${accountProfile.full_name.trim().split(/\s+/)[0]}`
-                : workspaceTitles[activeView]}
-            </h1>
-            <p>{workspaceDescriptions[activeView]}</p>
-          </div>
-          <div className="landlord-header-tools">
-            <label className="landlord-global-search">
-              <span aria-hidden="true">⌕</span>
-              <input
-                aria-label="Search your rooms"
-                onChange={(event) => setListingSearch(event.target.value)}
-                placeholder="Search your rooms..."
-                type="search"
-                value={listingSearch}
-              />
-            </label>
-            <span
-              aria-label={`${pendingRequestCount} pending enquiries`}
-              className="landlord-notification"
-              title={`${pendingRequestCount} pending enquiries`}
-            >
-              ♧
-              {pendingRequestCount > 0 && (
-                <span aria-hidden="true" className="landlord-notification-dot" />
-              )}
-            </span>
-            {!duplicating && <button
-              className="primary-button landlord-add-listing"
-              onClick={() =>
-                { setEditingListingId(null); setForm(emptyForm); setMapSearchAddress(""); setActiveView("editor"); }
-              }
-              type="button"
-            >
-              <span aria-hidden="true">+</span> Add a new room
-            </button>}
-          </div>
-        </header>
-
+        <WorkspaceHeader
+          title={activeView === "overview" ? "Good day, " + accountProfile.full_name.trim().split(/\s+/)[0] : workspaceTitles[activeView]}
+          description={workspaceDescriptions[activeView]}
+          action={activeView === "overview"
+            ? <AppLink className="primary-button" href={PROPERTIES_PATH} onNavigate={onNavigate}>Manage properties</AppLink>
+            : activeView === "listings" ? <button className="primary-button landlord-add-listing" type="button"
+                onClick={() => { setEditingListingId(null); setForm(emptyForm); setMapSearchAddress(""); setActiveView("editor"); }}>
+                Prepare advertisement
+              </button> : undefined}
+        />
         {activeView === "overview" && (
-          <ManagedSpaceUsage
-            accessToken={accessToken}
-            onNavigate={onNavigate}
-            onSignOut={onInventoryReauthenticate ?? onSignOut}
-            refreshVersion={overviewRefreshVersion}
-          />
+          <div className="workspace-overview">
+            <div className="workspace-overview-stats">
+              <ManagedSpaceUsage
+                accessToken={accessToken}
+                onNavigate={onNavigate}
+                onSignOut={onInventoryReauthenticate ?? onSignOut}
+                refreshVersion={overviewRefreshVersion}
+                compact
+              />
+              <section className="workspace-card" aria-labelledby="workspace-open-vacancies">
+                <h2 id="workspace-open-vacancies">Open vacancies</h2>
+                {isLoadingOverviewVacancies ? <p role="status">Loading vacancies...</p>
+                  : overviewVacancyError !== null ? <p role="alert">{overviewVacancyError}</p>
+                  : overviewVacancySummary !== null && <p className="workspace-metric">{overviewVacancySummary.open}</p>}
+              </section>
+              <section className="workspace-card" aria-labelledby="workspace-pending-enquiries">
+                <h2 id="workspace-pending-enquiries">Pending enquiries</h2>
+                {isLoadingContactRequests ? <p role="status">Loading enquiries...</p>
+                  : contactRequestError !== null ? <p role="alert">{contactRequestError}</p>
+                  : <p className="workspace-metric">{pendingRequestCount}</p>}
+              </section>
+            </div>
+            <section className="workspace-card" aria-labelledby="workspace-queue-title">
+              <div className="inventory-section-heading">
+                <h2 id="workspace-queue-title">Needs attention</h2>
+                <button className="secondary-button" type="button" onClick={() => {
+                  setOverviewRefreshVersion((version) => version + 1);
+                  void refreshContactRequests();
+                  void refreshListings().catch((error: unknown) => setErrorMessage(getErrorMessage(error)));
+                }}>Refresh workspace</button>
+              </div>
+              {upcomingError !== null && <p role="alert">Upcoming vacancies could not be checked. {upcomingError}</p>}
+              <ul className="workspace-queue">
+                {!isLoadingContactRequests && contactRequestError === null && pendingRequestCount > 0 && (
+                  <li><AppLink href="/landlord#enquiries" onNavigate={onNavigate}>Review pending enquiries <span>{pendingRequestCount}</span></AppLink></li>
+                )}
+                {draftCount > 0 && (
+                  <li><AppLink href="/landlord/rooms?status=draft" onNavigate={onNavigate}>Continue advertisement drafts <span>{draftCount}</span></AppLink></li>
+                )}
+                {moderationCount > 0 && (
+                  <li><AppLink href="/landlord/rooms?status=moderation" onNavigate={onNavigate}>Review advertisement moderation <span>{moderationCount}</span></AppLink></li>
+                )}
+                {upcomingVacancies.length > 0 && (
+                  <li><AppLink href="/landlord/vacancies" onNavigate={onNavigate}>Review upcoming vacancy <span>{formatListingDate(upcomingVacancies[0].availability_date)}</span></AppLink></li>
+                )}
+                <li><AppLink href="/landlord/properties/review" onNavigate={onNavigate}>Review inventory reconciliation <span aria-hidden="true">&rarr;</span></AppLink></li>
+              </ul>
+            </section>
+          </div>
         )}
-
-        <section
-          hidden={activeView !== "overview"}
-          aria-labelledby="landlord-overview-heading"
-          className="landlord-overview"
-          id="overview"
-        >
-          <div className="landlord-section-heading">
-            <div>
-              <p className="landlord-section-eyebrow">ROOM-FILLING WORKSPACE</p>
-              <h2 id="landlord-overview-heading">Vacancy overview</h2>
-            </div>
-            <button
-              className="secondary-button"
-              disabled={isLoadingOverviewVacancies || isLoadingContactRequests}
-              onClick={() => {
-                setOverviewRefreshVersion((version) => version + 1);
-                void refreshContactRequests();
-              }}
-              type="button"
-            >
-              Refresh workspace
-            </button>
+        {activeView === "more" && <MoreDestinations onNavigate={onNavigate} />}
+        {activeView === "listings" && (
+          <div className="inventory-actions">
+            <label className="workspace-filter">Search advertisements
+              <input type="search" value={listingSearch} onChange={(event) => setListingSearch(event.target.value)} />
+            </label>
+            {listingStatusFilter && <button type="button" className="secondary-button"
+              onClick={() => onNavigate("/landlord/rooms")}>Show all advertisements</button>}
           </div>
-          <div aria-label="Vacancy status summary" className="landlord-overview-vacancy-counts">
-            {(
-              [
-                ["open", "Open vacancies"],
-                ["upcoming", "Upcoming"],
-                ["paused", "Paused"],
-                ["filled", "Filled"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                className={`landlord-overview-vacancy-count vacancy-count-${key}`}
-                key={key}
-                onClick={() => openWorkspace("vacancies")}
-                type="button"
-              >
-                <span>{label}</span>
-                <strong>
-                  {isLoadingOverviewVacancies || overviewVacancySummary === null
-                    ? "—"
-                    : overviewVacancySummary[key]}
-                </strong>
-              </button>
-            ))}
-          </div>
-          {overviewVacancyError !== null && (
-            <p className="message message-error" role="alert">
-              Vacancy overview could not be loaded: {overviewVacancyError}{" "}
-              <button
-                className="landlord-inline-retry"
-                onClick={() =>
-                  setOverviewRefreshVersion((version) => version + 1)
-                }
-                type="button"
-              >
-                Try again
-              </button>
-            </p>
-          )}
-          {isLoadingOverviewVacancies && (
-            <p role="status">Loading vacancies and availability...</p>
-          )}
-          {!isLoadingOverviewVacancies &&
-            overviewVacancyError === null &&
-            overviewVacancySummary?.total_vacancies === 0 && (
-              <p className="landlord-empty-state">
-                No vacancy records yet. Create one from the Vacancies workspace.
-              </p>
-            )}
-
-          <div className="landlord-overview-columns">
-            <section
-              aria-labelledby="landlord-upcoming-vacancies-heading"
-              className="landlord-panel landlord-overview-panel"
-            >
-              <div className="landlord-overview-panel-heading">
-                <div>
-                  <h3 id="landlord-upcoming-vacancies-heading">
-                    Upcoming availability
-                  </h3>
-                  <p>Rooms with a scheduled vacancy date and rent.</p>
-                </div>
-                <button
-                  className="secondary-button"
-                  onClick={() => openWorkspace("vacancies")}
-                  type="button"
-                >
-                  Manage vacancies
-                </button>
-              </div>
-              {!isLoadingOverviewVacancies &&
-                overviewVacancyError === null &&
-                upcomingVacancies.length === 0 && (
-                  <p className="landlord-empty-state">
-                    No upcoming vacancies are scheduled.
-                  </p>
-                )}
-              {upcomingVacancies.length > 0 && (
-                <ul className="landlord-overview-vacancy-list">
-                  {upcomingVacancies.map((vacancy) => (
-                    <li key={vacancy.vacancy_id}>
-                      <div>
-                        <strong>
-                          {listings.find(
-                            (listing) =>
-                              listing.listing_id === vacancy.listing_id,
-                          )?.title ?? `Room #${vacancy.listing_id}`}
-                        </strong>
-                        <span>
-                          Available {formatListingDate(vacancy.availability_date)}
-                          {" · "}
-                          {formatRent(vacancy.monthly_rent)} / month
-                        </span>
-                      </div>
-                      <span className="landlord-vacancy-status vacancy-status-upcoming">
-                        Upcoming
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {openVacancies.length > 0 && (
-                <div className="landlord-open-vacancies">
-                  <h4>Open now</h4>
-                  <ul className="landlord-overview-vacancy-list">
-                    {openVacancies.slice(0, 3).map((vacancy) => (
-                      <li key={vacancy.vacancy_id}>
-                        <div>
-                          <strong>
-                            {listings.find(
-                              (listing) =>
-                                listing.listing_id === vacancy.listing_id,
-                            )?.title ?? `Room #${vacancy.listing_id}`}
-                          </strong>
-                          <span>
-                            Available{" "}
-                            {formatListingDate(vacancy.availability_date)}
-                            {" · "}
-                            {formatRent(vacancy.monthly_rent)} / month
-                          </span>
-                        </div>
-                        <span className="landlord-vacancy-status vacancy-status-open">
-                          Open
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {!isLoadingOverviewVacancies &&
-                overviewVacancyError === null &&
-                recentlyFilledVacancies.length > 0 && (
-                  <div className="landlord-recently-filled">
-                    <h4>Recently filled</h4>
-                    <ul className="landlord-overview-vacancy-list">
-                      {recentlyFilledVacancies.map((vacancy) => (
-                        <li key={vacancy.vacancy_id}>
-                          <div>
-                            <strong>
-                              {listings.find(
-                                (listing) =>
-                                  listing.listing_id === vacancy.listing_id,
-                              )?.title ?? `Room #${vacancy.listing_id}`}
-                            </strong>
-                            <span>
-                              Filled{" "}
-                              {formatListingDate(
-                                vacancy.completed_at ?? vacancy.updated_at,
-                              )}
-                            </span>
-                          </div>
-                          <span className="landlord-vacancy-status vacancy-status-filled">
-                            Filled
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-            </section>
-
-            <section
-              aria-labelledby="landlord-action-queue-heading"
-              className="landlord-panel landlord-overview-panel"
-            >
-              <div className="landlord-overview-panel-heading">
-                <div>
-                  <h3 id="landlord-action-queue-heading">Needs your attention</h3>
-                  <p>Open the relevant queue to take the next step.</p>
-                </div>
-              </div>
-              <div className="landlord-overview-action-list">
-                <button
-                  onClick={() => openWorkspace("enquiries")}
-                  type="button"
-                >
-                  <span>Outstanding enquiries</span>
-                  <strong>
-                    {isLoadingContactRequests || contactRequestError !== null
-                      ? "—"
-                      : pendingRequestCount}
-                  </strong>
-                </button>
-                <button onClick={() => openWorkspace("leads")} type="button">
-                  <span>Viewings requiring follow-up</span>
-                  <strong>
-                    {isLoadingOverviewLeads || overviewLeadSummary === null
-                      ? "—"
-                      : overviewLeadSummary.stages.viewing_scheduled}
-                  </strong>
-                </button>
-              </div>
-              {contactRequestError !== null && (
-                <p className="message message-error" role="alert">
-                  Enquiries could not be loaded: {contactRequestError}
-                </p>
-              )}
-              {overviewLeadError !== null && (
-                <p className="message message-error" role="alert">
-                  Lead activity could not be loaded: {overviewLeadError}{" "}
-                  <button
-                    className="landlord-inline-retry"
-                    onClick={() =>
-                      setOverviewRefreshVersion((version) => version + 1)
-                    }
-                    type="button"
-                  >
-                    Try again
-                  </button>
-                </p>
-              )}
-              <div className="landlord-overview-potential-matches">
-                <h4>Potential tenants</h4>
-                <p>
-                  Matches include tenants with current Ready-to-Move
-                  participation. Only preferences approved for sharing are
-                  returned by the matching service.
-                </p>
-                <button
-                  className="landlord-overview-text-link"
-                  onClick={() => openWorkspace("vacancies")}
-                  type="button"
-                >
-                  {openVacancies.length === 0
-                    ? "Open a vacancy to review eligible tenant matches →"
-                    : "Review matches under your open vacancies →"}
-                </button>
-              </div>
-            </section>
-          </div>
-
-          <div className="landlord-overview-columns">
-            <section
-              aria-labelledby="landlord-vacancy-actions-heading"
-              className="landlord-panel landlord-overview-panel"
-            >
-              <div className="landlord-overview-panel-heading">
-                <div>
-                  <h3 id="landlord-vacancy-actions-heading">
-                    Create and manage vacancies
-                  </h3>
-                  <p>
-                    Create vacancies for eligible rooms and manage their
-                    lifecycle in the Vacancies workspace.
-                  </p>
-                </div>
-              </div>
-              <button
-                className="secondary-button"
-                onClick={() => openWorkspace("vacancies")}
-                type="button"
-              >
-                Go to vacancies
-              </button>
-            </section>
-
-            <section
-              aria-labelledby="landlord-enquiry-pipeline-heading"
-              className="landlord-panel landlord-overview-panel"
-            >
-              <div className="landlord-overview-panel-heading">
-                <div>
-                  <h3 id="landlord-enquiry-pipeline-heading">
-                    Enquiry pipeline
-                  </h3>
-                  <p>Counts use the existing lead lifecycle statuses.</p>
-                </div>
-                <button
-                  className="secondary-button"
-                  onClick={() => openWorkspace("leads")}
-                  type="button"
-                >
-                  Open lead pipeline
-                </button>
-              </div>
-              {isLoadingOverviewLeads ? (
-                <p role="status">Loading lead pipeline...</p>
-              ) : overviewLeadError !== null ? (
-                <p className="landlord-empty-state">
-                  Pipeline stages are unavailable until lead data loads.
-                </p>
-              ) : overviewLeadSummary !== null ? (
-                <dl className="landlord-overview-pipeline">
-                  {(
-                    [
-                      ["new", "New"],
-                      ["contacted", "Contact initiated"],
-                      ["viewing_scheduled", "Viewing arranged"],
-                      ["viewing_completed", "Viewing completed"],
-                      ["interested", "Offer / decision pending"],
-                      ["rented", "Rented"],
-                      ["unsuccessful", "Closed"],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <div key={key}>
-                      <dt>{label}</dt>
-                      <dd>{overviewLeadSummary.stages[key]}</dd>
-                    </div>
-                  ))}
-                </dl>
-              ) : null}
-            </section>
-          </div>
-
-          <section
-            aria-labelledby="landlord-business-account-heading"
-            className="landlord-panel landlord-overview-account"
-          >
-            <div className="landlord-overview-panel-heading">
-              <div>
-                <h3 id="landlord-business-account-heading">
-                  Account and business management
-                </h3>
-                <p>Verification is optional and reviewed by the trust team.</p>
-              </div>
-            </div>
-            <div className="landlord-overview-account-grid">
-              <div>
-                <span>Verification status</span>
-                <strong>
-                  {isLoadingTrust
-                    ? "Loading..."
-                    : trustError !== null
-                      ? "Unavailable"
-                      : trustStatus === undefined
-                        ? "Not started"
-                        : trustStatus.replaceAll("_", " ")}
-                </strong>
-                {trustError !== null && (
-                  <p className="landlord-account-status-error">
-                    {trustError}
-                  </p>
-                )}
-                <AppLink
-                  className="landlord-overview-text-link"
-                  href="/landlord/trust"
-                  onNavigate={onNavigate}
-                >
-                  Open verification centre →
-                </AppLink>
-              </div>
-              <div>
-                <span>Subscription and payments</span>
-                <strong>Not available in this portal</strong>
-                <p>
-                  Subscription, payment, and renewal records are not currently
-                  provided by the platform.
-                </p>
-              </div>
-              <div>
-                <span>Account actions</span>
-                <strong>Profile and communications</strong>
-                <button
-                  className="landlord-overview-text-link"
-                  onClick={() => openWorkspace("account")}
-                  type="button"
-                >
-                  Manage account settings →
-                </button>
-              </div>
-            </div>
-          </section>
-        </section>
+        )}
 
         {errorMessage !== null && (
           <p className="message message-error" role="alert">
@@ -2076,11 +1501,7 @@ export default function LandlordDashboardPage({
           />
         )}
 
-        <section
-          aria-labelledby="landlord-account-heading"
-          className="landlord-panel landlord-account-panel"
-          hidden={activeView !== "account"}
-        >
+        {activeView === "account" && <section aria-labelledby="landlord-account-heading" className="landlord-panel landlord-account-panel">
           <p className="landlord-section-eyebrow">YOUR PROFILE</p>
           <h2 id="landlord-account-heading">Profile details</h2>
           <p className="landlord-panel-subtitle">
@@ -2154,12 +1575,12 @@ export default function LandlordDashboardPage({
           />
           <AppLink
             className="landlord-account-messages-link"
-            href="/conversations"
+            href="/conversations?view=settings"
             onNavigate={onNavigate}
           >
-            Manage conversations and WhatsApp relay settings
+            WhatsApp relay settings
           </AppLink>
-        </section>
+        </section>}
 
         {activeView === "leads" && (
           <LandlordLeadsPanel
@@ -2179,7 +1600,7 @@ export default function LandlordDashboardPage({
             <AppLink className="inventory-link" href="/landlord/vacancies" onNavigate={onNavigate}>View all vacancies</AppLink>
           </div>
         )}
-        {activeView === "vacancies" && (
+        {(activeView === "vacancies" || activeView === "matches") && (
           <LandlordVacancyManagementPanel
             accessToken={accessToken}
             contactRequests={contactRequests}
@@ -2191,8 +1612,9 @@ export default function LandlordDashboardPage({
             onEditVacancy={startEditingVacancy}
             focusVacancyId={notificationVacancyId ?? focusedVacancy?.vacancyId}
             focusedOnly={focusedVacancy !== undefined}
+            matchesOnly={activeView === "matches"}
             openFocusedMatches={notificationVacancyId !== null}
-            onViewRegisteredInterest={() => openWorkspace("future")}
+            onViewRegisteredInterest={() => onNavigate("/landlord#future")}
             onVacancyChanged={refreshAfterVacancyChange}
             refreshVersion={vacancyRefreshVersion}
           />
@@ -2203,7 +1625,7 @@ export default function LandlordDashboardPage({
           hidden={
             activeView === "overview" ||
             activeView === "leads" ||
-            activeView === "vacancies"
+            activeView === "vacancies" || activeView === "matches" || activeView === "more"
           }
         >
           <aside className="landlord-inquiries-column" hidden={activeView !== "overview" && activeView !== "enquiries"}>
@@ -2259,6 +1681,7 @@ export default function LandlordDashboardPage({
                   <li
                     className="landlord-contact-request"
                     id={`landlord-contact-request-${contactRequest.request_id}`}
+                      tabIndex={-1}
                     key={contactRequest.request_id}
                   >
                     <div className="landlord-listing-header">
@@ -2421,7 +1844,8 @@ export default function LandlordDashboardPage({
           {(!duplicating || (appliedSource !== null && duplicateSave.state.kind !== "saved")) && <form className="landlord-form" onSubmit={handleSubmit}>
             {duplicating && appliedSource !== null && <p className="landlord-form-hint">Enter a new title, area, advertised address and date for this room.</p>}
             <fieldset className="advertisement-form-fields" disabled={duplicating && (appliedSource === null || duplicateSave.locked)}>
-            <h3 className="editor-section-title">1. Introduce your room</h3>
+            {propertyAdvert && <p className="landlord-form-hint"><strong>{advertSelection?.property?.name}</strong>{propertyArea && ` · ${propertyArea.name}`}</p>}
+            <h3 className="editor-section-title">{propertyAdvert ? "Review advertisement" : "1. Introduce your room"}</h3>
             <label>
               Room title
               <input
@@ -2443,9 +1867,9 @@ export default function LandlordDashboardPage({
                 value={form.description}
               />
             </label>
-            <h3 className="editor-section-title">2. Location, price &amp; availability</h3>
+            {!propertyAdvert && <h3 className="editor-section-title">2. Location, price &amp; availability</h3>}
             <div className="landlord-form-grid">
-              <label>
+              {(!propertyAdvert || !propertyArea) && <label>
                 Area or suburb
                 <input
                   autoComplete="off"
@@ -2467,7 +1891,7 @@ export default function LandlordDashboardPage({
                   {duplicating ? "Choose an existing area from the suggestions."
                     : "If your area is not suggested, enter its name and it will be saved with your room."}
                 </small>
-              </label>
+              </label>}
               <label>
                 Room type
                 <select
@@ -2486,7 +1910,7 @@ export default function LandlordDashboardPage({
                 </select>
               </label>
               <label>
-                Monthly rent (R)
+                {propertyAdvert ? "Monthly rent per whole room (R)" : "Monthly rent (R)"}
                 <input
                   min="0.01"
                   onChange={(event) =>
@@ -2511,7 +1935,7 @@ export default function LandlordDashboardPage({
                   value={form.depositAmount}
                 />
               </label>
-              <label>
+              {(!propertyAdvert || !propertyArea) && <label>
                 Address (shown to renters)
                 <input
                   autoComplete="street-address"
@@ -2521,9 +1945,9 @@ export default function LandlordDashboardPage({
                   required
                   value={form.address}
                 />
-                {duplicating && <small>The advertised address will be visible to renters once the advertisement is published.</small>}
-              </label>
-              {(!duplicating || showTargetMap) && <label>
+                {(duplicating || propertyAdvert) && <small>Use only information you approve for public display. A suburb or area name is sufficient.</small>}
+              </label>}
+              {((!duplicating && !propertyAdvert) || showTargetMap) && <label>
                 Search and select an address
                 <GoogleAddressSearch
                   onChange={updateAddress}
@@ -2537,7 +1961,7 @@ export default function LandlordDashboardPage({
               </label>}
               <label>
                 Available from
-                {duplicating && <small>This date is advertised on the listing. It does not create a vacancy.</small>}
+                {(duplicating || propertyAdvert) && <small>This date is advertised on the listing. It does not create a vacancy.</small>}
                 <input
                   onChange={(event) =>
                     updateField("dateAvailable", event.target.value)
@@ -2557,7 +1981,7 @@ export default function LandlordDashboardPage({
               aria-expanded={showTargetMap} onClick={() => setShowTargetMap((current) => !current)}>
               {showTargetMap ? "Hide map options" : "Add a map location (optional)"}
             </button>}
-            {(!duplicating || showTargetMap) && <div className="landlord-location-picker">
+            {((!duplicating && !propertyAdvert) || showTargetMap) && <div className="landlord-location-picker">
               <h3>Room location preview</h3>
               <p>
                 Your exact pin is private. Public room details will show only
@@ -2608,6 +2032,10 @@ export default function LandlordDashboardPage({
                 </label>
               ))}
             </fieldset>
+            {propertyAdvert && <label className="advertisement-suggestion-confirmation">
+              <input type="checkbox" required checked={reviewedSuggestions} onChange={(event) => setReviewedSuggestions(event.target.checked)} />
+              <span>I confirm the advertised locality, whole-room rent, deposit, date and room details. This saves a private draft for separate moderation and vacancy steps.</span>
+            </label>}
             {duplicating && <label className="advertisement-suggestion-confirmation">
               <input type="checkbox" checked={reviewedSuggestions} onChange={(event) => setReviewedSuggestions(event.target.checked)} />
               <span>I reviewed the suggested details for this room, including its description for room-specific claims, personal information and verification or approval claims.</span>
@@ -2615,7 +2043,7 @@ export default function LandlordDashboardPage({
             <div className="landlord-form-actions">
               <button
                 className="primary-button landlord-form-submit"
-                disabled={isSaving || (duplicating && !sourceReviewed)}
+                disabled={isSaving || (duplicating && !sourceReviewed) || (propertyAdvert && !reviewedSuggestions)}
                 type="submit"
               >
                 {isSaving
@@ -2648,7 +2076,7 @@ export default function LandlordDashboardPage({
           <div className="landlord-listings-heading">
             <div>
               <p className="landlord-section-eyebrow">YOUR PROPERTIES</p>
-              <h2 id="my-listings-heading">Room inventory</h2>
+              <h2 id="my-listings-heading">Room advertisements</h2>
             </div>
             <button
               className="secondary-button"
@@ -2676,8 +2104,7 @@ export default function LandlordDashboardPage({
           {isLoading && <p role="status">Loading your rooms...</p>}
           {!isLoading && listings.length === 0 && (
             <p className="landlord-empty-state">
-              You do not have any rooms yet. Choose Add a new room to create
-              your first draft.
+              You do not have any rooms yet. Choose Prepare advertisement to create your first draft.
             </p>
           )}
           {!isLoading &&
@@ -2689,7 +2116,7 @@ export default function LandlordDashboardPage({
             )}
           {!isLoading && filteredListings.length > 0 && (
             <ul className="landlord-list">
-              {(activeView === "overview" ? filteredListings.slice(0, 3) : filteredListings).map((listing) => (
+              {filteredListings.map((listing) => (
                 <li
                   className="landlord-listing"
                   id={"landlord-listing-" + listing.listing_id}
@@ -2879,9 +2306,6 @@ export default function LandlordDashboardPage({
               ))}
             </ul>
           )}
-        {activeView === "overview" && filteredListings.length > 3 && (
-          <button className="secondary-button" type="button" onClick={() => openWorkspace("listings")}>View all {filteredListings.length} rooms &rarr;</button>
-        )}
         </section>
           </div>
         </div>

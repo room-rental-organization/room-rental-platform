@@ -19,6 +19,8 @@ import {
 } from "../api";
 import AppLink from "../components/AppLink";
 import RentalInterestRegistrationForm from "../components/RentalInterestRegistrationForm";
+import { accommodationDate, roomTypeLabel } from "../components/accommodationPresentation";
+import "./Marketplace.css";
 import RoomMap from "../components/RoomMap";
 import TrustStatusLabel from "../components/TrustStatusLabel";
 import type { Listing } from "../components/ListingCard";
@@ -38,6 +40,8 @@ type ListingDetailsPageProps = {
   onRetrySessionRestore: () => void;
   sessionNotice: string | null;
   sessionRestoreError: string | null;
+  browsePath?: string;
+  signInPath?: string;
 };
 
 function isListing(value: unknown): value is Listing {
@@ -152,6 +156,8 @@ export default function ListingDetailsPage({
   onRetrySessionRestore,
   sessionNotice,
   sessionRestoreError,
+  browsePath = "/",
+  signInPath = "/login",
 }: ListingDetailsPageProps) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [trustSummary, setTrustSummary] =
@@ -165,6 +171,14 @@ export default function ListingDetailsPage({
   } | null>(null);
   const [mapLocationError, setMapLocationError] = useState<string | null>(null);
   const [isLoadingMapLocation, setIsLoadingMapLocation] = useState(false);
+  const [showMap, setShowMap] = useState(false);
+  const [mapAttempt, setMapAttempt] = useState(0);
+  const [mapMissing, setMapMissing] = useState(false);
+  const [trustAttempt, setTrustAttempt] = useState(0);
+  const [isLoadingTrust, setIsLoadingTrust] = useState(true);
+  const [listingAttempt, setListingAttempt] = useState(0);
+  const hasLocation = listing?.has_map_location === true ||
+    (typeof listing?.approximate_latitude === "number" && typeof listing?.approximate_longitude === "number");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [contactRequestError, setContactRequestError] = useState<string | null>(
@@ -208,9 +222,7 @@ export default function ListingDetailsPage({
   function handleRegisterInterest(): void {
     setInterestNotice(null);
     if (accessToken === null) {
-      onNavigate(
-        `/login?returnTo=${encodeURIComponent(`/listings/${listingId}`)}`,
-      );
+      onNavigate(signInPath);
       return;
     }
     setInterestFormOpen(true);
@@ -246,9 +258,7 @@ export default function ListingDetailsPage({
   }
 
   async function handleContactRequest(): Promise<void> {
-    if (accessToken === null) {
-      return;
-    }
+    if (accessToken === null || isSubmittingContactRequest) return;
 
     setContactRequestError(null);
     setContactRequestNotice(null);
@@ -282,11 +292,11 @@ export default function ListingDetailsPage({
     const controller = new AbortController();
 
     async function loadListing(): Promise<void> {
+      setIsLoading(true);
+      setError(null);
+      setListing(null);
       setPublicMapPoint(null);
-      setMapLocationError(null);
-      setIsLoadingMapLocation(false);
-      setTrustSummary(null);
-      setTrustSummaryError(null);
+      setMapMissing(false);
       try {
         const response = await fetch(
           buildApiUrl(`/api/v1/listings/${listingId}`),
@@ -307,58 +317,7 @@ export default function ListingDetailsPage({
           throw new Error("The listing response has an unexpected format.");
         }
 
-        setListing(payload);
-        try {
-          setTrustSummary(await getListingTrustSummary(listingId));
-        } catch (trustError: unknown) {
-          if (!controller.signal.aborted) {
-            setTrustSummaryError(
-              trustError instanceof Error
-                ? trustError.message
-                : "Trust information could not be loaded.",
-            );
-          }
-        }
-        if (
-          typeof payload.approximate_latitude === "number" &&
-          typeof payload.approximate_longitude === "number"
-        ) {
-          setPublicMapPoint({
-            latitude: payload.approximate_latitude,
-            longitude: payload.approximate_longitude,
-          });
-        } else if (payload.has_map_location === true) {
-          setIsLoadingMapLocation(true);
-          try {
-            const location = await getPublicListingMapLocation(
-              listingId,
-              controller.signal,
-            );
-            setPublicMapPoint({
-              latitude: location.approximate_latitude,
-              longitude: location.approximate_longitude,
-            });
-          } catch (locationError: unknown) {
-            if (!controller.signal.aborted) {
-              if (
-                locationError instanceof ApiError &&
-                locationError.statusCode === 404
-              ) {
-                setMapLocationError(null);
-              } else {
-                setMapLocationError(
-                  locationError instanceof Error
-                    ? locationError.message
-                    : "The map location could not be loaded.",
-                );
-              }
-            }
-          } finally {
-            if (!controller.signal.aborted) {
-              setIsLoadingMapLocation(false);
-            }
-          }
-        }
+        if (!controller.signal.aborted) setListing(payload);
       } catch (requestError) {
         if (controller.signal.aborted) {
           return;
@@ -378,7 +337,52 @@ export default function ListingDetailsPage({
 
     void loadListing();
     return () => controller.abort();
-  }, [listingId]);
+  }, [listingId, listingAttempt]);
+
+  useEffect(() => {
+    if (!listing) return;
+    const controller = new AbortController();
+    setTrustSummary(null);
+    setTrustSummaryError(null);
+    setIsLoadingTrust(true);
+    void getListingTrustSummary(listingId, controller.signal).then((summary) => {
+      const states = ["verified", "under_review", "rejected", "expired", "unverified"];
+      if (!summary || typeof summary.verification_disclaimer !== "string" ||
+          ![summary.phone_status, summary.identity_status, summary.property_authorization_status].every((value) => states.includes(value))) {
+        throw new Error("Invalid trust response");
+      }
+      if (!controller.signal.aborted) setTrustSummary(summary);
+    }).catch(() => {
+      if (!controller.signal.aborted) setTrustSummaryError("Trust information is temporarily unavailable.");
+    }).finally(() => {
+      if (!controller.signal.aborted) setIsLoadingTrust(false);
+    });
+    return () => controller.abort();
+  }, [listing, listingId, trustAttempt]);
+
+  useEffect(() => {
+    if (!showMap || !listing || !hasLocation || publicMapPoint !== null) return;
+    if (typeof listing.approximate_latitude === "number" && typeof listing.approximate_longitude === "number") {
+      setPublicMapPoint({ latitude: listing.approximate_latitude, longitude: listing.approximate_longitude });
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingMapLocation(true);
+    setMapLocationError(null);
+    setMapMissing(false);
+    void getPublicListingMapLocation(listingId, controller.signal).then((location) => {
+      if (!controller.signal.aborted) setPublicMapPoint({
+        latitude: location.approximate_latitude, longitude: location.approximate_longitude,
+      });
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.statusCode === 404) setMapMissing(true);
+      else setMapLocationError("The approximate map location could not be loaded.");
+    }).finally(() => {
+      if (!controller.signal.aborted) setIsLoadingMapLocation(false);
+    });
+    return () => controller.abort();
+  }, [hasLocation, listing, listingId, mapAttempt, publicMapPoint, showMap]);
 
   useEffect(() => {
     let active = true;
@@ -535,32 +539,9 @@ export default function ListingDetailsPage({
   }, [accessToken, listingId]);
 
   return (
-    <main className="room-details-page"
-      style={{
-        minHeight: "100vh",
-        background: "#f7f8fa",
-        color: "#182230",
-        fontFamily: "system-ui, sans-serif",
-        padding: "48px 24px",
-      }}
-    >
-      <article
-        style={{
-          background: "white",
-          border: "1px solid #e3e7ed",
-          borderRadius: 14,
-          margin: "0 auto",
-          maxWidth: 800,
-          padding: 28,
-        }}
-      >
-        <AppLink
-          href="/"
-          onNavigate={onNavigate}
-          style={{ color: "#244b35", fontWeight: 600, textDecoration: "none" }}
-        >
-          ← Back to rooms
-        </AppLink>
+    <main className="room-details-page accommodation-detail">
+      <article>
+        <AppLink className="market-details-nav" href={browsePath} onNavigate={onNavigate}>Back to rooms</AppLink>
 
         {sessionRestoreError !== null && (
           <div role="alert" style={{ color: "#9b2820", marginTop: 16 }}>
@@ -569,7 +550,7 @@ export default function ListingDetailsPage({
               Retry session check
             </button>
             {" "}
-            <AppLink href="/login" onNavigate={onNavigate}>
+            <AppLink href={signInPath} onNavigate={onNavigate}>
               Sign in
             </AppLink>
           </div>
@@ -583,80 +564,136 @@ export default function ListingDetailsPage({
 
         {!isLoading && error && (
           <p role="alert" style={{ color: "#9b2820", marginTop: 24 }}>
-            {error}
+            {error} <button type="button" className="secondary-button" onClick={() => setListingAttempt((attempt) => attempt + 1)}>Retry room details</button>
           </p>
         )}
 
         {!isLoading && !error && listing && (
           <>
-            {listing.photos.length > 0 ? (
-              <div
-                aria-label="Room photos"
-                style={{
-                  display: "grid",
-                  gap: 12,
-                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                  marginTop: 24,
-                }}
-              >
-                {listing.photos.map((photo, index) => (
-                  <img
-                    key={photo.photo_id}
-                    alt={`Room interior ${index + 1} for ${listing.title}`}
-                    src={photo.url}
-                    style={{
-                      borderRadius: 10,
-                      height: 260,
-                      objectFit: "cover",
-                      width: "100%",
-                    }}
-                  />
-                ))}
+            <div className="detail-leading">
+              <div className="detail-gallery" aria-label="Room photos">
+                {listing.photos.length > 0 ? listing.photos.map((photo, index) => (
+                  <img key={photo.photo_id} alt={"Room interior " + (index + 1) + " for " + listing.title}
+                    src={photo.url} loading={index === 0 ? "eager" : "lazy"} decoding="async" />
+                )) : <p className="detail-no-photo">No room photo available</p>}
               </div>
-            ) : (
-              <div
-                aria-hidden="true"
-                style={{
-                  alignItems: "center",
-                  background: "linear-gradient(135deg, #dce9df, #f1e8d8)",
-                  borderRadius: 10,
-                  color: "#355b43",
-                  display: "flex",
-                  fontWeight: 600,
-                  height: 260,
-                  justifyContent: "center",
-                  marginTop: 24,
-                }}
+              <section className="detail-summary" aria-labelledby="room-detail-title">
+                <p className="detail-room-kind">{listing.area_name || "Area not provided"} &middot; {roomTypeLabel(listing.room_type)}</p>
+                <h1 id="room-detail-title">{listing.title}</h1>
+                <dl className="detail-facts">
+                  <div><dt>Monthly rent</dt><dd>{formatCurrency(listing.monthly_rent)}</dd></div>
+                  <div><dt>Deposit</dt><dd>{formatCurrency(listing.deposit_amount)}</dd></div>
+                  <div><dt>Advertised availability</dt><dd>{accommodationDate(listing.date_available) ?? "Ask about availability"}</dd></div>
+                  <div><dt>Area</dt><dd>{listing.area_name || "Area not provided"}</dd></div>
+                </dl>
+                <div className="detail-actions">
+            {isAuthReady && (
+              <section
+                aria-label="Contact request"
               >
-                Room photos are not available yet
+                {accessToken !== null ? (
+                  <button
+                    className="primary-button"
+                    disabled={isSubmittingContactRequest}
+                    onClick={() => void handleContactRequest()}
+                    type="button"
+                  >
+                    {isSubmittingContactRequest
+                      ? "Submitting request…"
+                      : "Request to contact"}
+                  </button>
+                ) : isAuthenticated ? (
+                  <p role="status">
+                    Contact requests are available to tenant accounts.
+                  </p>
+                ) : (
+                  <p>
+                    <AppLink href={signInPath} onNavigate={onNavigate}>
+                      Sign in as a tenant
+                    </AppLink>{" "}
+                    to request contact.
+                  </p>
+                )}
+                {contactRequestError !== null && (
+                  <p role="alert" style={{ color: "#9b2820" }}>
+                    {contactRequestError}{" "}
+                    {matchExposureId != null && (
+                      <AppLink href="/tenant?view=matches" onNavigate={onNavigate}>
+                        Return to your rental matches
+                      </AppLink>
+                    )}
+                  </p>
+                )}
+                {contactRequestNotice !== null && (
+                  <p role="status">
+                    {contactRequestNotice}{" "}
+                    <AppLink href="/conversations" onNavigate={onNavigate}>
+                      Open messages
+                    </AppLink>
+                  </p>
+                )}
+              </section>
+            )}
+            <section aria-label="Save room">
+              {accessToken !== null ? (
+                <button
+                  className="secondary-button"
+                  disabled={isLoadingSavedStatus || isUpdatingSavedStatus}
+                  onClick={() => void handleToggleSavedListing()}
+                  type="button"
+                >
+                  {isLoadingSavedStatus
+                    ? "Checking saved status…"
+                    : isUpdatingSavedStatus
+                      ? "Updating…"
+                      : isSaved
+                        ? "Remove from saved rooms"
+                        : "Save this room"}
+                </button>
+              ) : !isAuthenticated ? (
+                <AppLink href={signInPath} onNavigate={onNavigate}>
+                  Sign in as a tenant to save this room
+                </AppLink>
+              ) : null}
+              {savedListingError !== null && (
+                <p role="alert" style={{ color: "#9b2820" }}>
+                  {savedListingError}
+                </p>
+              )}
+              {savedListingNotice !== null && (
+                <p role="status">{savedListingNotice}</p>
+              )}
+            </section>
+                </div>
+                {(onReportListing || onReportLandlord) && (
+                  <details className="detail-safety">
+                    <summary>Safety and reporting</summary>
+                    {onReportListing && <button className="secondary-button" type="button" onClick={() => onReportListing(listingId)}>Report this listing</button>}
+                    {onReportLandlord && <button className="secondary-button" type="button" onClick={() => onReportLandlord(listingId)}>Report this landlord</button>}
+                  </details>
+                )}
+              </section>
+            </div>
+            <div className="detail-more">
+              <div>
+                <section className="detail-data-panel" aria-labelledby="room-description-heading">
+                  <h2 id="room-description-heading">About this room</h2>
+                  <p>{listing.description}</p>
+                  {listing.amenities.length > 0 && <><h3>Amenities</h3><p>{listing.amenities.join(", ")}</p></>}
+                </section>
+                <section className="detail-data-panel" aria-labelledby="room-location-heading">
+                  <h2 id="room-location-heading">Room location</h2>
+                  {listing.address && <p>{listing.address}</p>}
+                  {!hasLocation || mapMissing ? <p>No approximate map location is available.</p>
+                    : !showMap ? <button type="button" className="secondary-button" onClick={() => setShowMap(true)}>Show approximate map</button>
+                    : publicMapPoint !== null ? <RoomMap approximate label="Approximate room location" point={publicMapPoint} />
+                    : mapLocationError !== null ? <div role="alert">{mapLocationError} <button type="button" className="secondary-button"
+                        onClick={() => setMapAttempt((attempt) => attempt + 1)}>Retry map location</button></div>
+                      : isLoadingMapLocation && <p role="status">Loading approximate map location...</p>}
+                </section>
               </div>
-            )}
-            <p style={{ color: "#476b55", margin: "24px 0 6px" }}>
-              {listing.room_type.replaceAll("_", " ")}
-            </p>
-            <h1 style={{ fontSize: 32, margin: "0 0 16px" }}>
-              {listing.title}
-            </h1>
-            {onReportListing !== undefined && (
-              <button
-                className="secondary-button"
-                onClick={() => onReportListing(listing.listing_id)}
-                type="button"
-              >
-                Report this listing
-              </button>
-            )}
-            {onReportLandlord !== undefined && (
-              <button
-                className="secondary-button"
-                onClick={() => onReportLandlord(listing.listing_id)}
-                type="button"
-              >
-                Report this landlord
-              </button>
-            )}
             <section
-              aria-labelledby="landlord-trust-heading"
+              aria-labelledby="landlord-trust-heading" className="detail-data-panel"
               style={{
                 background: "#f7f9fa",
                 border: "1px solid #e3e7ed",
@@ -666,9 +703,11 @@ export default function ListingDetailsPage({
               }}
             >
               <h2 id="landlord-trust-heading">Landlord trust information</h2>
-              {trustSummaryError !== null && (
-                <p role="status">Trust information is temporarily unavailable.</p>
-              )}
+              {isLoadingTrust && <p role="status">Checking trust information...</p>}
+              {trustSummaryError !== null && <div role="alert">
+                <p>{trustSummaryError}</p>
+                <button type="button" className="secondary-button" onClick={() => setTrustAttempt((attempt) => attempt + 1)}>Retry trust information</button>
+              </div>}
               {trustSummary !== null && (
                 <>
                   <dl
@@ -732,9 +771,7 @@ export default function ListingDetailsPage({
                     <div>
                       <dt>Account created</dt>
                       <dd>
-                        {new Intl.DateTimeFormat("en-ZA", {
-                          dateStyle: "medium",
-                        }).format(new Date(trustSummary.account_created_at))}
+                        {formatDateTime(trustSummary.account_created_at)}
                       </dd>
                     </div>
                   </dl>
@@ -744,150 +781,7 @@ export default function ListingDetailsPage({
                 </>
               )}
             </section>
-            <p style={{ color: "#596579", lineHeight: 1.7 }}>
-              {listing.description}
-            </p>
-            <dl
-              style={{
-                display: "grid",
-                gap: 16,
-                gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                marginTop: 28,
-              }}
-            >
-              <div>
-                <dt style={{ color: "#596579" }}>Monthly rent</dt>
-                <dd style={{ fontWeight: 700, margin: "4px 0 0" }}>
-                  {formatCurrency(listing.monthly_rent)}
-                </dd>
-              </div>
-              <div>
-                <dt style={{ color: "#596579" }}>Deposit</dt>
-                <dd style={{ fontWeight: 700, margin: "4px 0 0" }}>
-                  {formatCurrency(listing.deposit_amount)}
-                </dd>
-              </div>
-              <div>
-                <dt style={{ color: "#596579" }}>Address</dt>
-                <dd style={{ margin: "4px 0 0" }}>{listing.address}</dd>
-              </div>
-              <div>
-                <dt style={{ color: "#596579" }}>Area</dt>
-                <dd style={{ margin: "4px 0 0" }}>
-                  {listing.area_name ?? `Area #${listing.area_id}`}
-                </dd>
-              </div>
-              <div>
-                <dt style={{ color: "#596579" }}>Available from</dt>
-                <dd style={{ margin: "4px 0 0" }}>
-                  {formatDate(listing.date_available)}
-                </dd>
-              </div>
-              {listing.amenities.length > 0 && (
-                <div>
-                  <dt style={{ color: "#596579" }}>Amenities</dt>
-                  <dd style={{ margin: "4px 0 0" }}>
-                    {listing.amenities.join(", ")}
-                  </dd>
-                </div>
-              )}
-            </dl>
-            <section aria-label="Room location" style={{ marginTop: 28 }}>
-              <h2 style={{ fontSize: 20, marginBottom: 8 }}>Room location</h2>
-              {publicMapPoint !== null ? (
-                <RoomMap
-                  approximate
-                  label="Approximate room location"
-                  point={publicMapPoint}
-                />
-              ) : isLoadingMapLocation ? (
-                <p role="status">Loading approximate map location…</p>
-              ) : mapLocationError !== null ? (
-                <p role="alert">{mapLocationError}</p>
-              ) : (
-                <p style={{ color: "#596579" }}>
-                  The landlord has not added a map location.
-                </p>
-              )}
-            </section>
-            <section aria-label="Save room" style={{ marginTop: 24 }}>
-              {accessToken !== null ? (
-                <button
-                  className="secondary-button"
-                  disabled={isLoadingSavedStatus || isUpdatingSavedStatus}
-                  onClick={() => void handleToggleSavedListing()}
-                  type="button"
-                >
-                  {isLoadingSavedStatus
-                    ? "Checking saved status…"
-                    : isUpdatingSavedStatus
-                      ? "Updating…"
-                      : isSaved
-                        ? "Remove from saved rooms"
-                        : "Save this room"}
-                </button>
-              ) : !isAuthenticated ? (
-                <AppLink href="/login" onNavigate={onNavigate}>
-                  Sign in as a tenant to save this room
-                </AppLink>
-              ) : null}
-              {savedListingError !== null && (
-                <p role="alert" style={{ color: "#9b2820" }}>
-                  {savedListingError}
-                </p>
-              )}
-              {savedListingNotice !== null && (
-                <p role="status">{savedListingNotice}</p>
-              )}
-            </section>
-            {isAuthReady && (
-              <section
-                aria-label="Contact request"
-                style={{ marginTop: 28 }}
-              >
-                {accessToken !== null ? (
-                  <button
-                    className="primary-button"
-                    disabled={isSubmittingContactRequest}
-                    onClick={() => void handleContactRequest()}
-                    type="button"
-                  >
-                    {isSubmittingContactRequest
-                      ? "Submitting request…"
-                      : "Request to contact"}
-                  </button>
-                ) : isAuthenticated ? (
-                  <p role="status">
-                    Contact requests are available to tenant accounts.
-                  </p>
-                ) : (
-                  <p>
-                    <AppLink href="/login" onNavigate={onNavigate}>
-                      Sign in as a tenant
-                    </AppLink>{" "}
-                    to request contact.
-                  </p>
-                )}
-                {contactRequestError !== null && (
-                  <p role="alert" style={{ color: "#9b2820" }}>
-                    {contactRequestError}{" "}
-                    {matchExposureId != null && (
-                      <AppLink href="/tenant?view=matches" onNavigate={onNavigate}>
-                        Return to your rental matches
-                      </AppLink>
-                    )}
-                  </p>
-                )}
-                {contactRequestNotice !== null && (
-                  <p role="status">
-                    {contactRequestNotice}{" "}
-                    <AppLink href="/conversations" onNavigate={onNavigate}>
-                      Open messages
-                    </AppLink>
-                  </p>
-                )}
-              </section>
-            )}
+            </div>
             {isLoadingInterestOpportunity && isAuthReady && (
               <p role="status" style={{ marginTop: 24 }}>
                 Checking future availability…
@@ -956,7 +850,7 @@ export default function ListingDetailsPage({
                 {existingInterest !== null ? (
                   <p role="status">
                     Your interest is {interestStatusLabels[existingInterest.status].toLowerCase()}.{" "}
-                    <AppLink href="/tenant" onNavigate={onNavigate}>
+                    <AppLink href="/tenant?view=interests" onNavigate={onNavigate}>
                       View your future interests
                     </AppLink>
                   </p>

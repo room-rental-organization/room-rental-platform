@@ -67,6 +67,11 @@ export default function LandlordTrustPage({
     null,
   );
   const [resubmissionId, setResubmissionId] = useState<number | null>(null);
+  const [verificationTask, setVerificationTask] = useState<"phone" | "request" | "history" | null>(null);
+  const taskPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (verificationTask !== null) taskPanel.current?.querySelector("h2")?.focus();
+  }, [verificationTask]);
   const [phoneCode, setPhoneCode] = useState("");
   const [phoneConsent, setPhoneConsent] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -230,7 +235,7 @@ export default function LandlordTrustPage({
   }
 
   return (
-    <main className="page-shell">
+    <main className="page-shell workspace-verification">
       <section
         aria-labelledby="trust-heading"
         style={{
@@ -245,6 +250,7 @@ export default function LandlordTrustPage({
       >
         <button
           className="secondary-button"
+          hidden={workspaceRole === "landlord"}
           onClick={onBackToDashboard}
           type="button"
         >
@@ -279,7 +285,20 @@ export default function LandlordTrustPage({
           <p role="status">Loading your trust status...</p>
         ) : (
           <>
-            <section
+            <nav className="workspace-checklist" aria-label="Verification checklist">
+              <button type="button" className="secondary-button" aria-pressed={verificationTask === "phone"}
+                onClick={() => setVerificationTask("phone")}>WhatsApp phone ownership · {phoneVerified ? "Verified" : "Action required"}</button>
+              <button type="button" className="secondary-button" aria-pressed={verificationTask === "request"}
+                onClick={() => setVerificationTask("request")}>
+                {workspaceRole === "tenant" ? "Request identity review" : "Request identity or property authorization review"}
+              </button>
+              <button type="button" className="secondary-button" aria-pressed={verificationTask === "history"}
+                onClick={() => setVerificationTask("history")}>
+                Review verification requests ({requests.length})
+              </button>
+            </nav>
+            <div ref={taskPanel}>
+            {verificationTask === "phone" && <section
               aria-labelledby="phone-trust-heading"
               style={{
                 background: "#f7f9fa",
@@ -289,7 +308,7 @@ export default function LandlordTrustPage({
                 padding: 20,
               }}
             >
-              <h2 id="phone-trust-heading">WhatsApp phone ownership</h2>
+              <h2 id="phone-trust-heading" tabIndex={-1}>WhatsApp phone ownership</h2>
               <p>
                 Status:{" "}
                 <strong>
@@ -363,9 +382,9 @@ export default function LandlordTrustPage({
                   </form>
                 </>
               )}
-            </section>
+            </section>}
 
-            <section
+            {verificationTask === "request" && <section
               aria-labelledby="verification-form-heading"
               style={{
                 borderBottom: "1px solid #e7ecef",
@@ -373,7 +392,7 @@ export default function LandlordTrustPage({
                 paddingBottom: 24,
               }}
             >
-              <h2 id="verification-form-heading">
+              <h2 id="verification-form-heading" tabIndex={-1}>
                 {resubmissionId === null
                   ? `Request ${workspaceRole === "tenant" ? "tenant identity" : "landlord identity or property authorization"} review`
                   : "Resubmit verification information"}
@@ -509,10 +528,10 @@ export default function LandlordTrustPage({
                   )}
                 </div>
               </form>
-            </section>
+            </section>}
 
-            <section aria-labelledby="verification-history-heading">
-              <h2 id="verification-history-heading">Your verification requests</h2>
+            {verificationTask === "history" && <section aria-labelledby="verification-history-heading">
+              <h2 id="verification-history-heading" tabIndex={-1}>Your verification requests</h2>
               {requests.length === 0 ? (
                 <p>No verification requests yet.</p>
               ) : (
@@ -545,6 +564,7 @@ export default function LandlordTrustPage({
                         <button
                           className="secondary-button"
                           onClick={() => {
+                            setVerificationTask("request");
                             setResubmissionId(request.request_id);
                             setVerificationType(request.verification_type);
                             setStatement("");
@@ -559,6 +579,7 @@ export default function LandlordTrustPage({
                         <button
                           className="secondary-button"
                           onClick={() => {
+                            setVerificationTask("request");
                             setEvidenceRequestId(request.request_id);
                             window.scrollTo({ top: 0, behavior: "smooth" });
                           }}
@@ -571,7 +592,8 @@ export default function LandlordTrustPage({
                   ))}
                 </ol>
               )}
-            </section>
+            </section>}
+            </div>
           </>
         )}
         <p style={{ color: "#667780", fontSize: 13, marginTop: 24 }}>

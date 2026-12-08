@@ -77,16 +77,17 @@ function AdvertisementSharedField({ name, fields, amenities, issues, id, onChang
   );
 }
 
-export function AdvertisementDefaultsEditor({ fields, amenities, issues, onChange }: {
+export function AdvertisementDefaultsEditor({ fields, amenities, issues, onChange, idPrefix = "draft-default-" }: {
   fields: SharedAdvertisementFields;
   amenities: Amenity[];
   issues: PreparationIssue[];
   onChange: (patch: Partial<SharedAdvertisementFields>) => void;
+  idPrefix?: string;
 }) {
   return (
     <div className="draft-field-grid">
       {sharedKeys.map((key) => (
-        <AdvertisementSharedField key={key} name={key} id={"draft-default-" + key} {...{ fields, amenities, issues, onChange }} />
+        <AdvertisementSharedField key={key} name={key} id={idPrefix + key} {...{ fields, amenities, issues, onChange }} />
       ))}
     </div>
   );

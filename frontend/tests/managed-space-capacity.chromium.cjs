@@ -250,6 +250,7 @@ async function run() {
   );
   assert.equal(await evaluate(readMetric("Total managed spaces")), undefined);
   await click(scope + " button", "Try again");
+  await click(scope + " summary", "Usage details");
   await verifyMetric("Total managed spaces", 37);
   await verifyMetric("Archived spaces", 6);
   await verifyMetric("Rooms needing review", 4);

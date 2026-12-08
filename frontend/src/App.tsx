@@ -6,7 +6,6 @@ import {
   getMyProfile,
   login,
   registerAccount,
-  type AssistantRole,
   type UserProfile,
 } from "./api";
 import AppLink from "./components/AppLink";
@@ -29,6 +28,8 @@ const AdminSupportCasesPage = lazy(() => import("./pages/AdminSupportCasesPage")
 const AdminAbuseIndicatorsPage = lazy(() => import("./pages/AdminAbuseIndicatorsPage"));
 const AdminNotificationOperationsPanel = lazy(() => import("./components/AdminNotificationOperationsPanel"));
 const ConversationsPage = lazy(() => import("./pages/ConversationsPage"));
+const TenantWorkspace = lazy(() => import("./components/TenantWorkspace"));
+const LandlordWorkspace = lazy(() => import("./components/LandlordWorkspace"));
 const LandlordDashboardPage = lazy(() => import("./pages/LandlordDashboardPage"));
 const LandlordTrustPage = lazy(() => import("./pages/LandlordTrustPage"));
 const ListingDetailsPage = lazy(() => import("./pages/ListingDetailsPage"));
@@ -70,14 +71,29 @@ function getDashboardRole(roles: string[]): DashboardRole {
   throw new Error("Your account has no supported role. Please contact support.");
 }
 
-function getListingReturnPath(): string | null {
-  const returnTo = new URLSearchParams(window.location.search).get("returnTo");
-  return returnTo !== null && /^\/listings\/\d+\/?$/.test(returnTo)
-    ? returnTo
-    : null;
+function getTenantReturnPath(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get("returnTo") ?? window.location.pathname + window.location.search;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  try {
+    const destination = new URL(raw, window.location.origin);
+    if (destination.origin !== window.location.origin) return null;
+    if (!/^(?:\/|\/listings\/[1-9]\d*\/?|\/tenant(?:\/trust|\/reports(?:\/[1-9]\d*)?)?|\/conversations|\/support)$/.test(destination.pathname)) return null;
+    const proof = destination.pathname.startsWith("/listings/")
+      ? new URLSearchParams(window.location.hash.slice(1)).get("match-review") : null;
+    return destination.pathname + destination.search + (proof === null ? "" : "#match-review=" + encodeURIComponent(proof));
+  } catch {
+    return null;
+  }
 }
 
-const landlordSections = ["overview", "listings", "vacancies", "enquiries", "leads", "future", "performance", "account"] as const;
+function tenantAuthenticationLink(mode: "login" | "register", returnTo: string | null): string {
+  if (returnTo === null) return "/" + mode;
+  const [path, fragment] = returnTo.split("#", 2);
+  return "/" + mode + "?returnTo=" + encodeURIComponent(path) + (fragment ? "#" + fragment : "");
+}
+
+const landlordSections = ["overview", "listings", "vacancies", "enquiries", "leads", "matches", "future", "performance", "account", "more"] as const;
 
 function landlordSection(pathname: string, hash: string) {
   if (/^\/landlord\/rooms\/?$/.test(pathname)) return "listings";
@@ -85,11 +101,20 @@ function landlordSection(pathname: string, hash: string) {
   return landlordSections.find((section) => hash === "#" + section) ?? "overview";
 }
 
-function isLandlordInventoryDestination(path: string): boolean {
-  const view = matchInventoryPath(path);
-  return (view !== null && view.kind !== "missing") || advertisedRoomId(path) !== null || matchDuplicateAdvertisement(path) !== null
-    || draftListingId(path) !== null || matchFocusedVacancyPath(path) !== null
-    || /^\/landlord\/(rooms|vacancies)\/?$/.test(path);
+function isLandlordDestination(input: string): boolean {
+  if (!input.startsWith("/") || input.startsWith("//")) return false;
+  try {
+    const destination = new URL(input, window.location.origin);
+    if (destination.origin !== window.location.origin) return false;
+    const path = destination.pathname;
+    const inventory = matchInventoryPath(path);
+    return path === "/landlord" || path === "/landlord/trust" || path === "/conversations" || path === "/support"
+      || (inventory !== null && inventory.kind !== "missing") || advertisedRoomId(path) !== null
+      || matchDuplicateAdvertisement(path) !== null || draftListingId(path) !== null || matchFocusedVacancyPath(path) !== null
+      || /^\/landlord\/(rooms|vacancies)\/?$/.test(path);
+  } catch {
+    return false;
+  }
 }
 
 function App() {
@@ -210,31 +235,28 @@ function App() {
     window.scrollTo({ top: 0 });
   }
 
-  function renderWithAssistant(page: ReactNode): ReactNode {
-    if (
-      profile === null ||
-      accessToken === null ||
-      profile.roles.includes("admin") ||
-      (!profile.roles.includes("tenant") && !profile.roles.includes("landlord"))
-    ) {
-      return page;
-    }
-
-    const role: AssistantRole = profile.roles.includes("landlord")
-      ? "landlord"
-      : "tenant";
+  function renderLandlordWorkspace(page: ReactNode) {
+    if (profile === null || accessToken === null) return page;
     return (
-      <>
+      <LandlordWorkspace key={profile.user_id + ":" + accessToken} pathname={pathname} search={search} hash={hash}
+        name={profile.full_name} onNavigate={navigate} onSignOut={handleSignOut}
+        assistant={profile.roles.includes("admin") ? undefined : <Suspense fallback={null}>
+          <AssistantWidget accessToken={accessToken} onNavigate={navigate} role="landlord" placement="header" />
+        </Suspense>}>
         {page}
-        <Suspense fallback={null}>
-          <AssistantWidget
-            accessToken={accessToken}
-            key={profile.user_id + ":" + accessToken}
-            onNavigate={navigate}
-            role={role}
-          />
-        </Suspense>
-      </>
+      </LandlordWorkspace>
+    );
+  }
+
+  function renderTenantWorkspace(page: ReactNode) {
+    if (profile === null || accessToken === null || !profile.roles.includes("tenant")) return page;
+    return (
+      <TenantWorkspace key={profile.user_id + ":" + accessToken} pathname={pathname} search={search} onNavigate={navigate}
+        onSignOut={handleSignOut} assistant={profile.roles.includes("admin") ? null : <Suspense fallback={null}>
+          <AssistantWidget accessToken={accessToken} onNavigate={navigate} role="tenant" placement="header" />
+        </Suspense>}>
+        {page}
+      </TenantWorkspace>
     );
   }
 
@@ -254,7 +276,7 @@ function App() {
 
     try {
       if (mode === "register") {
-        const returnPath = getListingReturnPath();
+        const returnPath = getTenantReturnPath();
         await registerAccount({
           full_name: fields.fullName,
           phone_no: fields.phoneNo,
@@ -274,7 +296,7 @@ function App() {
         navigate(
           returnPath === null
             ? "/login"
-            : `/login?returnTo=${encodeURIComponent(returnPath)}`,
+            : tenantAuthenticationLink("login", returnPath),
         );
         setNotice("Your account is ready. Sign in with your new credentials.");
         return;
@@ -296,9 +318,9 @@ function App() {
       setShowPassword(false);
       setSessionRestoreError(null);
       setSessionNotice(null);
-      const returnPath = getListingReturnPath();
-      const landlordReturn = new URLSearchParams(window.location.search).get("returnTo") ?? pathname;
-      if (currentProfile.roles.includes("landlord") && isLandlordInventoryDestination(landlordReturn)) {
+      const returnPath = getTenantReturnPath();
+      const landlordReturn = new URLSearchParams(window.location.search).get("returnTo") ?? pathname + search + hash;
+      if (currentProfile.roles.includes("landlord") && isLandlordDestination(landlordReturn)) {
         navigate(landlordReturn);
       } else {
         navigate(
@@ -357,9 +379,14 @@ function App() {
         ? Number(rawExposureId)
         : null;
     if (Number.isSafeInteger(listingId) && listingId > 0) {
-      return renderWithAssistant(
+      const browse = new URLSearchParams(search).get("browse");
+      const browsePath = browse && /^\/(?:\?[^#]*)?$/.test(browse) ? browse : "/";
+      const signInPath = tenantAuthenticationLink("login", pathname + search + hash);
+      const page = (
         <ListingDetailsPage
           key={listingId + ":" + (accessToken ?? "anonymous")}
+          browsePath={browsePath}
+          signInPath={signInPath}
           accessToken={
             profile?.roles.includes("tenant") === true ? accessToken : null
           }
@@ -395,9 +422,18 @@ function App() {
           onRetrySessionRestore={retrySessionRestore}
           sessionNotice={sessionNotice}
           sessionRestoreError={sessionRestoreError}
-        />,
+        />
       );
+      return profile?.roles.includes("tenant") ? renderTenantWorkspace(page) : page;
     }
+  }
+
+  if (profile !== null && /^\/landlord(?:\/|$)/.test(pathname) && !profile.roles.includes("landlord")) {
+    return <main className="page-shell workspace-state">
+      <h1>Landlord access required</h1>
+      <p>This workspace is available to landlord accounts.</p>
+      <AppLink href={"/" + getDashboardRole(profile.roles)} onNavigate={navigate}>Go to your dashboard</AppLink>
+    </main>;
   }
 
   const tenantReportMatch = pathname.match(
@@ -423,7 +459,7 @@ function App() {
     accessToken !== null &&
     (profile.roles.includes("tenant") || profile.roles.includes("landlord"))
   ) {
-    return renderWithAssistant(
+    const page = (
       <TenantReportsPage
         accessToken={accessToken}
         initialLeadId={
@@ -441,8 +477,9 @@ function App() {
           )
         }
         profile={profile}
-      />,
+      />
     );
+    return profile.roles.includes("landlord") ? renderLandlordWorkspace(page) : renderTenantWorkspace(page);
   }
 
   if (
@@ -451,7 +488,7 @@ function App() {
     accessToken !== null &&
     (profile.roles.includes("tenant") || profile.roles.includes("landlord"))
   ) {
-    return (
+    const page = (
       <SupportCasesPage
         accessToken={accessToken}
         onBack={() =>
@@ -462,6 +499,7 @@ function App() {
         profile={profile}
       />
     );
+    return profile.roles.includes("landlord") ? renderLandlordWorkspace(page) : renderTenantWorkspace(page);
   }
 
   if (
@@ -655,14 +693,15 @@ function App() {
       : profile.roles.includes("tenant"))
   ) {
     const workspaceRole = pathname.startsWith("/tenant/") ? "tenant" : "landlord";
-    return renderWithAssistant(
+    const page = (
       <LandlordTrustPage
         accessToken={accessToken}
         onBackToDashboard={() => navigate(`/${workspaceRole}`)}
         profile={profile}
         workspaceRole={workspaceRole}
-      />,
+      />
     );
+    return workspaceRole === "landlord" ? renderLandlordWorkspace(page) : renderTenantWorkspace(page);
   }
 
   if (
@@ -671,19 +710,23 @@ function App() {
     accessToken !== null &&
     (profile.roles.includes("tenant") || profile.roles.includes("landlord"))
   ) {
-    return renderWithAssistant(
+    const page = (
       <ConversationsPage
+        key={accessToken}
         accessToken={accessToken}
+        locationSearch={search}
         onNavigate={navigate}
         onSignOut={handleSignOut}
         profile={profile}
-      />,
+      />
     );
+    return profile.roles.includes("landlord") ? renderLandlordWorkspace(page) : renderTenantWorkspace(page);
   }
 
   if (pathname === "/") {
-    return renderWithAssistant(
+    const page = (
       <ListingsPage
+        key={accessToken ?? "public"} locationSearch={search}
         accessToken={
           profile?.roles.includes("tenant") === true ? accessToken : null
         }
@@ -694,8 +737,9 @@ function App() {
         profile={profile}
         sessionNotice={sessionNotice}
         sessionRestoreError={sessionRestoreError}
-      />,
+      />
     );
+    return profile?.roles.includes("tenant") ? renderTenantWorkspace(page) : page;
   }
 
   if (!isAuthReady) {
@@ -714,34 +758,25 @@ function App() {
   const isRentalWorkspace = selectedAdvertRoomId !== null || selectedDraftId !== null || focusedVacancy !== null
     || /^\/landlord\/(rooms|vacancies)\/?$/.test(pathname);
   if (profile !== null && accessToken !== null && (inventoryView !== null || isRentalWorkspace || (
-    pathname === "/landlord" && getDashboardRole(profile.roles) === "landlord"
+    pathname === "/landlord"
   ))) {
-    if (!profile.roles.includes("landlord")) {
-      return (
-        <main className="page-shell">
-          <h1>Landlord access required</h1>
-          <p>My Properties is available to landlord accounts.</p>
-          <AppLink href={"/" + getDashboardRole(profile.roles)} onNavigate={navigate}>Go to your dashboard</AppLink>
-        </main>
-      );
-    }
-
     const initialView = focusedVacancy !== null ? "vacancies" : selectedDraftId !== null ? "listings"
       : inventoryView === null ? landlordSection(pathname, hash) : "overview";
-    return renderWithAssistant(
+    return renderLandlordWorkspace(
       <LandlordDashboardPage
-        key={profile.user_id + ":" + accessToken + ":" + (inventoryView === null ? pathname + ":" + hash : "inventory")}
+        key={profile.user_id + ":" + accessToken + ":" + (inventoryView === null ? pathname + ":" + search + ":" + hash : "inventory")}
         accessToken={accessToken}
         advertiseRoomId={selectedAdvertRoomId ?? undefined}
         duplicateAdvertisement={duplicateAdvertisement ?? undefined}
         draftToEditId={selectedDraftId ?? undefined}
         focusedVacancy={focusedVacancy ?? undefined}
         initialView={initialView}
+        locationSearch={search}
         inventoryView={inventoryView ?? undefined}
         onNavigate={navigate}
         onProfileUpdated={setProfile}
         onSignOut={handleSignOut}
-        onInventoryReauthenticate={() => clearSession("/login?returnTo=" + encodeURIComponent(pathname))}
+        onInventoryReauthenticate={() => clearSession("/login?expired=1&returnTo=" + encodeURIComponent(pathname + search + hash))}
         profile={profile}
       />,
     );
@@ -765,9 +800,9 @@ function App() {
         );
       }
 
-      return renderWithAssistant(
+      return renderTenantWorkspace(
         <DashboardPage
-          key={accessToken + ":" + search}
+          key={accessToken} locationSearch={search}
           accessToken={accessToken}
           onNavigate={navigate}
           onOpenReports={() => navigate("/tenant/reports")}
@@ -778,6 +813,16 @@ function App() {
         />,
       );
     }
+  }
+
+  if (profile !== null && profile.roles.includes("landlord") && pathname.startsWith("/landlord/")) {
+    return renderLandlordWorkspace(
+      <main className="page-shell workspace-state">
+        <h1>Workspace page not found</h1>
+        <p>Check the address or return to your properties.</p>
+        <AppLink href="/landlord/properties" onNavigate={navigate}>Go to properties</AppLink>
+      </main>,
+    );
   }
 
   const isRegistering = mode === "register";
@@ -799,7 +844,7 @@ function App() {
       <section className="auth-card" aria-labelledby="auth-heading">
         <p className="eyebrow">Room Rentals</p>
         <h1 id="auth-heading">
-          {isRegistering ? "Create your account" : "Welcome back"}
+          {isRegistering ? "Create your account" : (sessionNotice?.includes("expired") || new URLSearchParams(search).get("expired") === "1") ? "Session expired" : "Welcome back"}
         </h1>
         <p className="intro">
           {isRegistering
@@ -961,7 +1006,7 @@ function App() {
             onClick={() => {
               const nextMode = isRegistering ? "login" : "register";
               setMode(nextMode);
-              navigate(nextMode === "register" ? "/register" : "/login");
+              navigate(tenantAuthenticationLink(nextMode, getTenantReturnPath()));
               setErrorMessage(null);
               setNotice(null);
             }}

@@ -17,13 +17,22 @@ class MigrationRevisionBridgeTests(unittest.TestCase):
         bridge = self.script.get_revision("20261127_26")
         self.assertEqual(bridge.down_revision, "20261124_25")
 
+    def test_merge_recognizes_the_deployed_revision_marker(self) -> None:
+        bridge = self.script.get_revision("20261112_21")
+        self.assertEqual(bridge.down_revision, "20261111_20")
+        merge = self.script.get_revision("20261208_02")
+        self.assertEqual(
+            set(merge.down_revision),
+            {"20261208_01", "20261112_21"},
+        )
+
     def test_merge_joins_deployed_and_local_migration_heads(self) -> None:
         merge = self.script.get_revision("20261202_01")
         self.assertEqual(
             set(merge.down_revision),
             {"20261127_26", "20261201_11"},
         )
-        self.assertEqual(self.script.get_heads(), ["20261208_01"])
+        self.assertEqual(self.script.get_heads(), ["20261208_02"])
         self.assertEqual(self.script.get_revision("20261208_01").down_revision, "20261207_02")
         audit = self.script.get_revision("20261202_05")
         self.assertEqual(audit.down_revision, "20261202_04")

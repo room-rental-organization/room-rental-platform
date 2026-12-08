@@ -103,6 +103,7 @@ export default function LandlordLeadsPanel({
   const [leadDetails, setLeadDetails] = useState<Record<number, LeadDetail>>(
     {},
   );
+  const [openActionId, setOpenActionId] = useState<number | null>(null);
   const [selectedStages, setSelectedStages] = useState<
     Record<number, LeadStage | "">
   >({});
@@ -354,7 +355,8 @@ export default function LandlordLeadsPanel({
       )}
 
       {summary !== null && (
-        <>
+        <details className="workspace-disclosure">
+          <summary>Lead totals and conversion</summary>
           <div className="landlord-lead-summary">
             <article>
               <span>Total leads</span>
@@ -376,7 +378,7 @@ export default function LandlordLeadsPanel({
               </span>
             ))}
           </div>
-        </>
+        </details>
       )}
 
       {isLoading && <p role="status">Loading leads...</p>}
@@ -452,6 +454,7 @@ export default function LandlordLeadsPanel({
                   </p>
                 )}
 
+                <div className="workspace-lead-card-actions">
                 {request?.conversation_id != null && (
                   <AppLink
                     className="landlord-request-conversation-link"
@@ -463,6 +466,14 @@ export default function LandlordLeadsPanel({
                 )}
 
                 {actions.length > 0 && (
+                  <button type="button" className="secondary-button"
+                    aria-expanded={openActionId === lead.lead_id}
+                    onClick={() => setOpenActionId((current) => current === lead.lead_id ? null : lead.lead_id)}>
+                    {openActionId === lead.lead_id ? "Close stage update" : "Update stage"}
+                  </button>
+                )}
+                </div>
+                {actions.length > 0 && openActionId === lead.lead_id && (
                   <form
                     className="landlord-lead-update"
                     onSubmit={(event) => void handleStageUpdate(event, lead)}

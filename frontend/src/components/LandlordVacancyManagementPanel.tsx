@@ -35,6 +35,7 @@ type LandlordVacancyManagementPanelProps = {
   onEditVacancy: (vacancy: Vacancy) => void;
   focusVacancyId?: number | null;
   focusedOnly?: boolean;
+  matchesOnly?: boolean;
   openFocusedMatches?: boolean;
   onViewRegisteredInterest?: () => void;
   onVacancyChanged: () => Promise<void>;
@@ -605,64 +606,22 @@ export function VacancyCard({
         vacancy.status !== "cancelled" &&
         vacancy.status !== "expired" && (
           <div className="landlord-vacancy-actions">
-            {listing !== undefined && (
-              <button
-                className="secondary-button"
-                disabled={isUpdating}
-                onClick={onEdit}
-                type="button"
-              >
-                Edit vacancy
-              </button>
-            )}
-            {vacancy.status === "upcoming" && (
-              <button
-                className="secondary-button"
-                disabled={isUpdating}
-                onClick={onOpen}
-                type="button"
-              >
-                Open vacancy
-              </button>
-            )}
-            {vacancy.status === "open" && (
-              <>
-                <button
-                  className="primary-button"
-                  disabled={isUpdating}
-                  onClick={onFill}
-                  type="button"
-                >
-                  Mark as filled
-                </button>
-                <button
-                  className="secondary-button"
-                  disabled={isUpdating}
-                  onClick={onPause}
-                  type="button"
-                >
-                  Pause vacancy
-                </button>
-              </>
-            )}
-            {vacancy.status === "paused" && (
-              <button
-                className="secondary-button"
-                disabled={isUpdating}
-                onClick={onResume}
-                type="button"
-              >
-                Resume vacancy
-              </button>
-            )}
-            <button
-              className="secondary-button danger-button"
-              disabled={isUpdating}
-              onClick={onCancel}
-              type="button"
-            >
-              Cancel vacancy
+            <button className="primary-button" disabled={isUpdating} type="button"
+              onClick={vacancy.status === "upcoming" ? onOpen : vacancy.status === "paused" ? onResume : onFill}>
+              {vacancy.status === "upcoming" ? "Open vacancy" : vacancy.status === "paused" ? "Resume vacancy" : "Mark as filled"}
             </button>
+            <details className="workspace-disclosure">
+              <summary>More vacancy actions</summary>
+              <div className="inventory-actions">
+                {listing !== undefined && <button className="secondary-button" disabled={isUpdating}
+                  onClick={onEdit} type="button">Edit vacancy</button>}
+                {vacancy.status === "open" && <button className="secondary-button" disabled={isUpdating}
+                  onClick={onPause} type="button">Pause vacancy</button>}
+                <button className="secondary-button danger-button" disabled={isUpdating} onClick={onCancel} type="button">
+                  Cancel vacancy
+                </button>
+              </div>
+            </details>
           </div>
         )}
     </article>
@@ -680,12 +639,14 @@ export default function LandlordVacancyManagementPanel({
   onEditVacancy,
   focusVacancyId = null,
   focusedOnly = false,
+  matchesOnly = false,
   openFocusedMatches = true,
   onViewRegisteredInterest,
   onVacancyChanged,
   refreshVersion,
 }: LandlordVacancyManagementPanelProps) {
   const [vacancies, setVacancies] = useState<Vacancy[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
   const [summary, setSummary] = useState<VacancySummary>(emptySummary);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -922,39 +883,39 @@ export default function LandlordVacancyManagementPanel({
   const vacancySections: Array<{
     title: string;
     status: Vacancy["status"];
-    emptyMessage: string;
   }> = [
     {
       title: "Upcoming vacancies",
       status: "upcoming",
-      emptyMessage: "No upcoming vacancies.",
     },
     {
       title: "Open vacancies",
       status: "open",
-      emptyMessage: "No open vacancies.",
     },
     {
       title: "Paused vacancies",
       status: "paused",
-      emptyMessage: "No paused vacancies.",
     },
     {
       title: "Filled vacancy history",
       status: "filled",
-      emptyMessage: "No filled vacancies yet.",
     },
     {
       title: "Cancelled vacancy history",
       status: "cancelled",
-      emptyMessage: "No cancelled vacancies.",
     },
     {
       title: "Expired vacancy history",
       status: "expired",
-      emptyMessage: "No expired vacancies.",
     },
   ];
+
+  function inSelectedView(vacancy: Vacancy): boolean {
+    if (focusedOnly) return vacancy.vacancy_id === focusVacancyId;
+    if (matchesOnly) return vacancy.status === "open";
+    const historical = vacancy.status === "filled" || vacancy.status === "cancelled" || vacancy.status === "expired";
+    return historical === showHistory;
+  }
 
   return (
     <>
@@ -965,7 +926,7 @@ export default function LandlordVacancyManagementPanel({
         <div className="landlord-section-heading">
           <div>
             <p className="landlord-section-eyebrow">ROOM LIFECYCLE</p>
-            <h2 id="landlord-vacancy-heading">{focusedOnly ? "Vacancy details" : "Vacancy records"}</h2>
+            <h2 id="landlord-vacancy-heading">{matchesOnly ? "Open vacancies with tenant matching" : focusedOnly ? "Vacancy details" : "Vacancy records"}</h2>
           </div>
           <button
             className="secondary-button"
@@ -993,6 +954,8 @@ export default function LandlordVacancyManagementPanel({
           </p>
         )}
 
+        {!focusedOnly && !matchesOnly && <details className="workspace-disclosure">
+          <summary>Vacancy totals</summary>
         <div aria-label="Vacancy summary" className="landlord-vacancy-summary">
           {(
             [
@@ -1014,7 +977,9 @@ export default function LandlordVacancyManagementPanel({
           ))}
         </div>
 
-        {!focusedOnly && <section
+        </details>}
+
+        {!focusedOnly && !matchesOnly && <section
           aria-labelledby="eligible-rooms-heading"
           className="landlord-vacancy-eligible"
         >
@@ -1085,22 +1050,20 @@ export default function LandlordVacancyManagementPanel({
         {!isLoading && !isVacancyDataAvailable && (updatingVacancyId !== null || isSubmittingFill) && (
           <p role="status">Checking the latest vacancy records...</p>
         )}
-        {!isLoading &&
-          isVacancyDataAvailable &&
-          !focusedOnly && summary.total_vacancies === 0 && (
-          <p className="landlord-empty-state">
-            No vacancy records yet. Mark an eligible room vacant to begin its
-            vacancy history.
-          </p>
+        {!focusedOnly && !matchesOnly && (
+          <div className="inventory-actions" aria-label="Vacancy records view">
+            <button className="secondary-button" type="button" aria-pressed={!showHistory} onClick={() => setShowHistory(false)}>Current vacancies</button>
+            <button className="secondary-button" type="button" aria-pressed={showHistory} onClick={() => setShowHistory(true)}>Vacancy history</button>
+          </div>
+        )}
+        {!isLoading && isVacancyDataAvailable && !focusedOnly && !vacancies.some(inSelectedView) && (
+          <p role="status">{matchesOnly ? "Open a vacancy to review Ready-to-Move matches."
+            : showHistory ? "No completed or closed vacancy episodes." : "No current vacancies."}</p>
         )}
         <div className="landlord-vacancy-sections">
-          {!isLoading &&
-            isVacancyDataAvailable &&
-            vacancySections.map((section) => {
-              const rows = vacancies.filter(
-                (vacancy) => vacancy.status === section.status && (!focusedOnly || vacancy.vacancy_id === focusVacancyId),
-              );
-              if (focusedOnly && rows.length === 0) return null;
+          {!isLoading && isVacancyDataAvailable && vacancySections.map((section) => {
+              const rows = vacancies.filter((vacancy) => vacancy.status === section.status && inSelectedView(vacancy));
+              if (rows.length === 0) return null;
               return (
                 <section
                   aria-labelledby={`vacancy-${section.status}-heading`}
@@ -1113,11 +1076,6 @@ export default function LandlordVacancyManagementPanel({
                     </h3>
                     <span>{rows.length}</span>
                   </div>
-                  {rows.length === 0 ? (
-                    <p className="landlord-empty-state">
-                      {section.emptyMessage}
-                    </p>
-                  ) : (
                     <ul className="landlord-vacancy-list">
                       {rows.map((vacancy) => {
                         const listing = listingById.get(vacancy.listing_id);
@@ -1184,7 +1142,6 @@ export default function LandlordVacancyManagementPanel({
                         );
                       })}
                     </ul>
-                  )}
                 </section>
               );
             })}

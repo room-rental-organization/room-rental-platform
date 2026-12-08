@@ -23,6 +23,7 @@ type ConversationsPageProps = {
   onNavigate: (path: string) => void;
   onSignOut: () => void;
   profile: UserProfile;
+  locationSearch?: string;
 };
 
 function formatConversationDate(value: string): string {
@@ -41,11 +42,14 @@ export default function ConversationsPage({
   onNavigate,
   onSignOut,
   profile,
+  locationSearch = "",
 }: ConversationsPageProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [selectedConversationId, setSelectedConversationId] = useState<
-    number | null
-  >(null);
+  const query = new URLSearchParams(locationSearch);
+  const showSettings = query.get("view") === "settings";
+  const requestedId = Number(query.get("conversation_id"));
+  const selectedConversationId = !showSettings && conversations.some((item) => item.conversation_id === requestedId)
+    ? requestedId : null;
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [conversationError, setConversationError] = useState<string | null>(
@@ -87,6 +91,7 @@ export default function ConversationsPage({
 
   useEffect(() => {
     let active = true;
+    if (showSettings) return;
     setIsLoadingConversations(true);
     setConversationError(null);
 
@@ -95,19 +100,7 @@ export default function ConversationsPage({
         const results = await getMyConversations(accessToken);
         if (active) {
           setConversations(results);
-          const requestedConversationId = Number(
-            new URLSearchParams(window.location.search).get(
-              "conversation_id",
-            ),
-          );
-          setSelectedConversationId(
-            results.some(
-              (conversation) =>
-                conversation.conversation_id === requestedConversationId,
-            )
-              ? requestedConversationId
-              : (results[0]?.conversation_id ?? null),
-          );
+
         }
       } catch (error: unknown) {
         if (active) {
@@ -128,10 +121,11 @@ export default function ConversationsPage({
     return () => {
       active = false;
     };
-  }, [accessToken, conversationsReloadKey]);
+  }, [accessToken, conversationsReloadKey, showSettings]);
 
   useEffect(() => {
     let active = true;
+    if (!showSettings) return;
     setWhatsAppStatusLoading(true);
     getWhatsAppStatus(accessToken)
       .then((status) => {
@@ -156,7 +150,7 @@ export default function ConversationsPage({
     return () => {
       active = false;
     };
-  }, [accessToken]);
+  }, [accessToken, showSettings]);
 
   useEffect(() => {
     if (selectedConversationId === null) {
@@ -373,14 +367,14 @@ export default function ConversationsPage({
         <header className="conversations-header">
           <div>
             <p className="eyebrow">Room Rentals</p>
-            <h1>Messages</h1>
+            <h1>{showSettings ? "Communication settings" : "Messages"}</h1>
             <p className="intro">
-              {profile.roles.includes("landlord")
+              {showSettings ? "Manage WhatsApp relay for platform conversations." : profile.roles.includes("landlord")
                 ? "Manage conversations with tenants about their room enquiries."
                 : "Manage conversations with landlords about your room enquiries."}
             </p>
           </div>
-          <nav aria-label="Conversation navigation">
+          <nav aria-label="Conversation navigation" hidden={profile.roles.includes("landlord")}>
             <AppLink
               className="conversations-back-link"
               href={dashboardPath}
@@ -398,32 +392,9 @@ export default function ConversationsPage({
           </nav>
         </header>
 
-        <div className="conversations-layout">
-          <section
-            aria-labelledby="conversation-list-heading"
-            className="conversation-list-panel"
-          >
-            <div className="conversation-panel-heading">
-              <div>
-                <h2 id="conversation-list-heading">Inbox</h2>
-                <p>
-                  {conversations.length}{" "}
-                  {conversations.length === 1 ? "conversation" : "conversations"}
-                </p>
-              </div>
-              <button
-                aria-label="Refresh conversations"
-                className="conversation-refresh-button"
-                disabled={isLoadingConversations}
-                onClick={() =>
-                  setConversationsReloadKey((current) => current + 1)
-                }
-                type="button"
-              >
-                Refresh
-              </button>
-            </div>
-
+        {showSettings ? (
+          <div className="workspace-card">
+            <AppLink href="/conversations" onNavigate={onNavigate}>Back to Messages</AppLink>
             <section
               aria-labelledby="whatsapp-settings-heading"
               className="whatsapp-settings"
@@ -511,7 +482,39 @@ export default function ConversationsPage({
                 </form>
               )}
             </section>
+          </div>
+        ) : <div className="conversations-layout" data-thread-open={selectedConversation !== null || undefined}>
+          <section
+            aria-labelledby="conversation-list-heading"
+            className="conversation-list-panel"
+          >
+            <div className="conversation-panel-heading">
+              <div>
+                <h2 id="conversation-list-heading">Inbox</h2>
+                <p>
+                  {conversations.length}{" "}
+                  {conversations.length === 1 ? "conversation" : "conversations"}
+                </p>
+              </div>
+              <button
+                aria-label="Refresh conversations"
+                className="conversation-refresh-button"
+                disabled={isLoadingConversations}
+                onClick={() =>
+                  setConversationsReloadKey((current) => current + 1)
+                }
+                type="button"
+              >
+                Refresh
+              </button>
+            </div>
 
+
+
+            <AppLink className="conversations-back-link" href="/conversations?view=settings" onNavigate={onNavigate}>Communication settings</AppLink>
+            {!isLoadingConversations && conversationError === null && requestedId > 0 && selectedConversation === null && (
+              <p role="status">This conversation is unavailable. Choose one from your inbox.</p>
+            )}
             {conversationError !== null && (
               <p className="message message-error" role="alert">
                 {conversationError}
@@ -554,19 +557,15 @@ export default function ConversationsPage({
                           ? " selected"
                           : ""
                       }`}
-                      onClick={() =>
-                        setSelectedConversationId(
-                          conversation.conversation_id,
-                        )
-                      }
+                      onClick={() => onNavigate("/conversations?conversation_id=" + conversation.conversation_id)}
                       type="button"
                     >
                       <span aria-hidden="true" className="conversation-avatar">
-                        {conversation.conversation_id}
+                        <span aria-hidden="true">&#9993;</span>
                       </span>
                       <span className="conversation-list-copy">
                         <strong>
-                          Contact request #{conversation.contact_request_id}
+                          Room enquiry
                         </strong>
                         <time dateTime={conversation.created_at}>
                           Started{" "}
@@ -596,10 +595,10 @@ export default function ConversationsPage({
             ) : (
               <>
                 <header className="conversation-thread-header">
+                  <AppLink className="conversation-back-inbox" href="/conversations" onNavigate={onNavigate}>Back to inbox</AppLink>
                   <div>
-                    <p className="eyebrow">ROOM ENQUIRY</p>
                     <h2>
-                      Contact request #{selectedConversation.contact_request_id}
+                      Room enquiry
                     </h2>
                     <p>
                       Conversation started{" "}
@@ -738,7 +737,7 @@ export default function ConversationsPage({
               </>
             )}
           </section>
-        </div>
+        </div>}
       </section>
     </main>
   );

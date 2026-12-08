@@ -2,6 +2,7 @@
 
 import { getAmenities, getAreas, getMyInventoryRoom, getMyInventoryRooms, getMyProperty, type InventoryRoom } from "../api";
 import AppLink from "../components/AppLink";
+import type { Amenity, Area } from "../types/listing";
 import { AdvertisementReadFeedback } from "./AdvertisementTargetPicker";
 import { AdvertisementAreaSelect, AdvertisementDefaultsEditor, advertisementValue, RoomAdvertisementEditor } from "./BulkAdvertisementControls";
 import { Pagination, usePageCursor } from "./InventoryPagination";
@@ -10,7 +11,7 @@ import {
   addAdvertisementTarget, applyCommonRoomDetails, BULK_ADVERTISEMENT_ROOM_PAGE_SIZE, canSelectAdvertisementRoom,
   emptyAdvertisementDefaults, MAX_BULK_ADVERTISEMENTS, prepareAdvertisementRequest, sharedAdvertisementFields,
   validateAdvertisementFields, validateAdvertisementTarget,
-  type AdvertisementTarget, type PreparationIssue,
+  type AdvertisementTarget, type PreparationIssue, type SharedAdvertisementFields,
 } from "./bulkAdvertisementFields";
 import { draftListingPath, listingManagementPath, propertyPath } from "./inventoryRoutes";
 import { registrationError } from "./inventoryRegistrationFields";
@@ -22,6 +23,10 @@ type Props = {
   accessToken: string;
   propertyId: number;
   propertyName: string;
+  propertyAreaId?: number | null;
+  preparedRooms?: { room: InventoryRoom; terms: SharedAdvertisementFields }[];
+  knownAmenities?: Amenity[];
+  knownAreas?: Area[];
   onNavigate: (path: string) => void;
   onSignOut: () => void;
 };
@@ -34,7 +39,7 @@ type RoomCheck =
 const steps = ["Select rooms", "Shared details", "Customise rooms", "Review and confirm"] as const;
 const sharedKeys = Object.keys(sharedAdvertisementFields) as (keyof typeof sharedAdvertisementFields)[];
 
-export default function InventoryBulkAdvertisements({ accessToken, propertyId, propertyName, onNavigate, onSignOut }: Props) {
+export default function InventoryBulkAdvertisements({ accessToken, propertyId, propertyName, propertyAreaId, preparedRooms, knownAmenities, knownAreas, onNavigate, onSignOut }: Props) {
   const [step, setStep] = useState(0);
   const [targets, setTargets] = useState<AdvertisementTarget[]>([]);
   const [defaults, setDefaults] = useState(emptyAdvertisementDefaults);
@@ -65,13 +70,16 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
     });
   });
 
-  const readRooms = useCallback((signal: AbortSignal) => getMyInventoryRooms(accessToken, {
+  const readRooms = useCallback((signal: AbortSignal) => preparedRooms ? Promise.resolve(null) : getMyInventoryRooms(accessToken, {
     propertyId, cursor: pager.cursor, limit: BULK_ADVERTISEMENT_ROOM_PAGE_SIZE, archived: false, provisional: false,
-  }, signal), [accessToken, propertyId, pager.cursor]);
+  }, signal), [accessToken, propertyId, pager.cursor, preparedRooms]);
   const rooms = useInventoryQuery(readRooms);
-  const eligible = rooms.result.status === "success"
-    ? rooms.result.data.items.filter((room) => canSelectAdvertisementRoom(room, propertyId)) : [];
-  const readChoices = useCallback((signal: AbortSignal) => Promise.all([getAreas(undefined, signal), getAmenities(signal)]), []);
+  const roomPage = rooms.result.status === "success" ? rooms.result.data : null;
+  const eligible = (preparedRooms?.map(({ room }) => room) ?? roomPage?.items ?? [])
+    .filter((room) => canSelectAdvertisementRoom(room, propertyId));
+  const readChoices = useCallback((signal: AbortSignal) => Promise.all([
+    knownAreas ?? getAreas(undefined, signal), knownAmenities ?? getAmenities(signal),
+  ]), [knownAmenities, knownAreas]);
   const choices = useInventoryQuery(readChoices);
   const readSources = useCallback((signal: AbortSignal) => sourceEnabled
     ? readAdvertisementSources(accessToken, signal) : Promise.resolve([]), [accessToken, sourceEnabled]);
@@ -81,6 +89,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
   const [areas, catalogue] = choices.result.status === "success" ? choices.result.data : [[], []];
   const amenities = catalogue.filter((amenity) => isSupportedAdvertisementAmenity(amenity.name));
   const areaIds = new Set(areas.map((area) => area.area_id));
+  const locality = areas.find((area) => area.area_id === propertyAreaId);
   const issues = [...localIssues, ...(save.failure?.issues ?? [])];
   const hasRoomChecks = targets.some(({ room }) => checks[room.rentable_space_id]);
   const firstIssueRoom = targets.find(({ room }) => issues.some((issue) => issue.roomId === room.rentable_space_id));
@@ -116,6 +125,26 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
     });
     if (openRoom === roomId) setOpenRoom(null);
     changed();
+  }
+
+  function selectRoom(room: InventoryRoom) {
+    setTargets((current) => {
+      const added = addAdvertisementTarget(current, room, propertyId);
+      if (added === current) return current;
+      const terms = preparedRooms?.find((entry) => entry.room.rentable_space_id === room.rentable_space_id)?.terms;
+      const target = added[added.length - 1];
+      return [...current, { ...target, details: { ...target.details, title: room.name }, overrides: terms ?? {} }];
+    });
+    changed();
+  }
+
+  function reviewSelection() {
+    if (locality) {
+      setTargets((current) => current.map((target) => target.details.area_id === null && !target.details.address
+        ? applyCommonRoomDetails(target, { area_id: locality.area_id, address: locality.name }) : target));
+    }
+    if (preparedRooms && targets.length === 1) setOpenRoom(targets[0].room.rentable_space_id);
+    openStep(preparedRooms ? 2 : 1);
   }
 
   function updateTarget(next: AdvertisementTarget) {
@@ -256,7 +285,8 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
         {save.locked ? "Check property inventory" : "Back to property"}
       </AppLink>}
       <header className="draft-step-heading">
-        <p>{propertyName} · Step {step + 1} of {steps.length}</p>
+        <p>{propertyName} · Step {preparedRooms && step > 1 ? step : step + 1} of {preparedRooms ? 3 : steps.length}</p>
+        {preparedRooms && <p>Room registration is complete. Only selected rooms can receive drafts here.</p>}
         <h2 ref={heading} id="bulk-draft-heading" tabIndex={-1}>{steps[step]}</h2>
       </header>
       {save.busy && <p className="inventory-feedback" role="status">Creating the advertisement drafts together…</p>}
@@ -300,10 +330,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
                               disabled={!selected && targets.length >= MAX_BULK_ADVERTISEMENTS}
                               onChange={(event) => {
                                 if (!event.target.checked) removeTarget(id);
-                                else {
-                                  setTargets((previous) => addAdvertisementTarget(previous, room, propertyId));
-                                  changed();
-                                }
+                                else selectRoom(room);
                               }} />
                             {room.name}
                           </label>
@@ -312,12 +339,15 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
                     })}
                   </ul>
                 ) : <p>No eligible rooms on this page.</p>}
-                <Pagination page={pager.page} hasPaged={pager.hasPaged} nextCursor={rooms.result.data.next_cursor}
+                <Pagination page={pager.page} hasPaged={pager.hasPaged} nextCursor={roomPage?.next_cursor ?? null}
                   onPrevious={pager.previous} onNext={pager.next} label="Eligible room pages" />
               </>
           )}
           <div className="inventory-form-actions">
-            <button type="button" className="primary-button" disabled={!targets.length} onClick={() => openStep(1)}>Continue to shared details</button>
+            <AdvertisementReadFeedback {...choices} label="advertisement options" onSignOut={onSignOut} />
+            <button type="button" className="primary-button" disabled={!targets.length || choices.result.status !== "success"} onClick={reviewSelection}>
+              {preparedRooms ? "Review selected rooms" : "Continue to shared details"}
+            </button>
           </div>
           {targets.length > 0 && (
             <section className="draft-selected" aria-labelledby="selected-advertisement-rooms">
@@ -392,7 +422,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
 
       {step === 2 && (
         <>
-          <p>Set a title, area, public address and advertised date for each room. The date does not open a vacancy.</p>
+          <p>Confirm the title, rent, deposit and advertised date for each room. {locality ? `The suggested public location is ${locality.name}. ` : ""}The advertised date does not open a vacancy.</p>
           <details className="draft-common">
             <summary>Apply area, address or date to selected rooms</summary>
             <div className="landlord-form">
@@ -450,7 +480,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
             );
           })}
           <div className="inventory-form-actions">
-            <button type="button" className="secondary-button" onClick={() => openStep(1)}>Back to shared details</button>
+            <button type="button" className="secondary-button" onClick={() => openStep(preparedRooms ? 0 : 1)}>{preparedRooms ? "Back to room selection" : "Back to shared details"}</button>
             <button type="button" className="primary-button" disabled={!targets.length} onClick={() => continueTo(3)}>Review advertisement drafts</button>
           </div>
         </>
