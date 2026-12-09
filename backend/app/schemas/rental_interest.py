@@ -58,6 +58,24 @@ class InterestOpportunityResponse(InterestOpportunitySummary):
     waitlist_enabled: bool
 
 
+class PublicInterestOpportunityResponse(BaseModel):
+    opportunity_id: int
+    listing_id: int
+    listing_title: str
+    address: str
+    area_name: str
+    room_type: RoomType
+    monthly_rent: Decimal
+    amenities: list[str]
+    available_from: date
+    available_until: date | None
+    expected_rental_duration_months: int | None
+    status: Literal["open", "closed"]
+    availability_status: Literal["open", "full", "closed"]
+    waitlist_enabled: bool
+    public_action: Literal["register_interest"] | None = None
+
+
 class RentalInterestCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

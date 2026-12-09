@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.core.config import get_settings
 from app.models.amenity import Amenity
 from app.models.inventory import RentableSpace
 from app.models.listing import Listing
@@ -22,6 +23,7 @@ from app.services.inventory_workflow_guard import lock_listing_workflow
 from app.services.inventory_service import (
     InventoryConflictError,
     InventoryNotFoundError,
+    InventoryStaleVersionError,
     InventoryService,
     is_listing_space_conflict,
 )
@@ -88,13 +90,18 @@ class LandlordListingService:
         *,
         commit: bool = True,
         rentable_space_id: int | None = None,
+        expected_version: int | None = None,
     ) -> LandlordListingResponse:
+        if rentable_space_id is None and get_settings().strict_publication_enabled:
+            raise InventoryConflictError("Choose a confirmed room before preparing an advertisement.")
         self._require_area(changes.area_id)
         amenities = self._get_amenities(changes.amenities)
         try:
             space = None
             if rentable_space_id is not None:
-                space = InventoryService(self._db).lock_unlinked_space_for_listing(landlord_id, rentable_space_id)
+                space = InventoryService(self._db).lock_unlinked_space_for_listing(
+                    landlord_id, rentable_space_id, expected_version=expected_version,
+                )
 
             listing = self._insert_draft(landlord_id, changes, amenities, space)
             if commit:
@@ -109,7 +116,7 @@ class LandlordListingService:
             if rentable_space_id is not None:
                 raise InventoryConflictError("Rentable space changed. Refresh and retry.") from None
             raise
-        except (InventoryConflictError, InventoryNotFoundError, SQLAlchemyError):
+        except (InventoryConflictError, InventoryNotFoundError, InventoryStaleVersionError, SQLAlchemyError):
             self._db.rollback()
             raise
 

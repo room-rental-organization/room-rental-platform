@@ -1,164 +1,76 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  approveListing,
-  getRemovedListings,
-  getListingModerationHistory,
-  getPendingListings,
-  getPublishedListings,
-  hideListing,
-  rejectListing,
-  requestListingCorrections,
-  restoreListing,
-  type UserProfile,
+  approveListing, getRemovedListings, getListingModerationHistory, getPendingListings,
+  getPublishedListings, hideListing, rejectListing, requestListingCorrections, restoreListing,
 } from "../api";
-import type {
-  Listing,
-  ListingModerationRecord,
-} from "../types/listing";
+import { accommodationDate, roomTypeLabel } from "../components/accommodationPresentation";
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
+import AppLink from "../components/AppLink";
+import type { Listing, ListingModerationRecord } from "../types/listing";
+import { useInventoryQuery } from "./useInventoryQuery";
 import "./AdminModerationDashboardPage.css";
 
-type AdminModerationDashboardPageProps = {
-  accessToken: string;
-  profile: UserProfile;
-  onOpenAdminHome: () => void;
-  onOpenUsers: () => void;
-  onOpenVacancies: () => void;
-  onOpenNotifications: () => void;
-  onOpenLeads: () => void;
-  onOpenReports: () => void;
-  onOpenTrust: () => void;
-  onSignOut: () => void;
-};
+const queues = {
+  pending: { title: "Needs review", empty: "No listings are waiting for review.", read: getPendingListings },
+  published: { title: "Approved", empty: "No approved listings in this queue.", read: getPublishedListings },
+  removed: { title: "Removed", empty: "No listings have been removed.", read: getRemovedListings },
+} as const;
+const pageSize = 25;
+type ListingView = keyof typeof queues;
 
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : "The request could not be completed. Please try again.";
+  return error instanceof Error ? error.message : "The request could not be completed. Please try again.";
 }
 
 function formatDate(value: string): string {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return "Date unavailable";
-  }
-  return new Intl.DateTimeFormat("en-ZA", {
-    dateStyle: "medium",
-    timeStyle: "short",
+  return Number.isNaN(date.getTime()) ? "Date unavailable" : new Intl.DateTimeFormat("en-ZA", {
+    dateStyle: "medium", timeStyle: "short",
   }).format(date);
 }
 
-export default function AdminModerationDashboardPage({
-  accessToken,
-  profile,
-  onOpenAdminHome,
-  onOpenUsers,
-  onOpenVacancies,
-  onOpenNotifications,
-  onOpenLeads,
-  onOpenReports,
-  onOpenTrust,
-  onSignOut,
-}: AdminModerationDashboardPageProps) {
+export default function AdminModerationDashboardPage({ accessToken, onNavigate }: {
+  accessToken: string;
+  onNavigate: (path: string) => void;
+}) {
+  const { permissions, confirmAction } = useAdminWorkspace();
+  const [listingView, setListingView] = useState<ListingView>("pending");
   const [selectedListingId, setSelectedListingId] = useState<number | null>(null);
   const reviewDialog = useRef<HTMLDialogElement>(null);
-  const [pendingListings, setPendingListings] = useState<Listing[]>([]);
-  const [publishedListings, setPublishedListings] = useState<Listing[]>([]);
-  const [removedListings, setRemovedListings] = useState<Listing[]>([]);
-  const [listingView, setListingView] = useState<
-    "pending" | "published" | "removed"
-  >("pending");
   const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(0);
   const [reasons, setReasons] = useState<Record<number, string>>({});
-  const [histories, setHistories] = useState<
-    Record<number, ListingModerationRecord[]>
-  >({});
+  const [histories, setHistories] = useState<Record<number, ListingModerationRecord[]>>({});
   const [expandedHistory, setExpandedHistory] = useState<number[]>([]);
   const [busyListingId, setBusyListingId] = useState<number | null>(null);
   const [historyLoadingId, setHistoryLoadingId] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const selectedListing = [
-    ...pendingListings,
-    ...publishedListings,
-    ...removedListings,
-  ].find((item) => item.listing_id === selectedListingId);
+  const queue = queues[listingView];
+  const read = useCallback((signal: AbortSignal) => queue.read(accessToken, signal), [queue, accessToken]);
+  const listings = useInventoryQuery(read);
+  const currentListings = listings.result.status === "success" ? listings.result.data : [];
+  const selectedListing = currentListings.find(({ listing_id }) => listing_id === selectedListingId);
+
   useEffect(() => {
-    if (selectedListing !== undefined) {
+    if (selectedListing) {
       if (!reviewDialog.current?.open) reviewDialog.current?.showModal();
     } else {
       reviewDialog.current?.close();
     }
   }, [selectedListing]);
-  const currentListings =
-    listingView === "pending"
-      ? pendingListings
-      : listingView === "published"
-        ? publishedListings
-        : removedListings;
+
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
-  const filteredListings = currentListings.filter((listing) =>
-    [
-      listing.title,
-      listing.address,
-      listing.room_type.replaceAll("_", " "),
-      String(listing.listing_id),
-    ].some((value) => value.toLocaleLowerCase().includes(normalizedSearch)),
-  );
-
-  async function refreshListings(): Promise<void> {
-    const [pending, published, removed] = await Promise.all([
-      getPendingListings(accessToken),
-      getPublishedListings(accessToken),
-      getRemovedListings(accessToken),
-    ]);
-    setPendingListings(pending);
-    setPublishedListings(published);
-    setRemovedListings(removed);
-  }
-
-  useEffect(() => {
-    let active = true;
-
-    async function loadDashboard(): Promise<void> {
-      try {
-        const [pending, published, removed] = await Promise.all([
-          getPendingListings(accessToken),
-          getPublishedListings(accessToken),
-          getRemovedListings(accessToken),
-        ]);
-        if (active) {
-          setPendingListings(pending);
-          setPublishedListings(published);
-          setRemovedListings(removed);
-        }
-      } catch (error: unknown) {
-        if (active) {
-          setErrorMessage(getErrorMessage(error));
-        }
-      } finally {
-        if (active) {
-          setIsLoading(false);
-        }
-      }
-    }
-
-    void loadDashboard();
-    return () => {
-      active = false;
-    };
-  }, [accessToken]);
+  const filtered = currentListings.filter((listing) => [
+    listing.title, listing.area_name ?? "", listing.address, roomTypeLabel(listing.room_type), String(listing.listing_id),
+  ].some((value) => value.toLocaleLowerCase().includes(normalizedSearch)));
+  const pageIndex = Math.max(0, Math.min(page, Math.ceil(filtered.length / pageSize) - 1));
 
   async function runAction(
-    listingId: number,
-    action: () => Promise<Listing>,
-    successMessage: string,
-    confirmationMessage: string,
+    listingId: number, action: () => Promise<Listing>, successMessage: string, confirmationMessage: string,
   ): Promise<void> {
-    if (!window.confirm(confirmationMessage)) {
-      return;
-    }
+    if (busyListingId !== null || !await confirmAction(confirmationMessage)) return;
     setBusyListingId(listingId);
     setErrorMessage(null);
     setNotice(null);
@@ -170,10 +82,9 @@ export default function AdminModerationDashboardPage({
         delete next[listingId];
         return next;
       });
-      setExpandedHistory((current) =>
-        current.filter((id) => id !== listingId),
-      );
-      await refreshListings();
+      setExpandedHistory((current) => current.filter((id) => id !== listingId));
+      setSelectedListingId(null);
+      listings.retry();
     } catch (error: unknown) {
       setErrorMessage(getErrorMessage(error));
     } finally {
@@ -221,9 +132,9 @@ export default function AdminModerationDashboardPage({
     const isRemoved = view === "removed";
     if (!detail) return <li className="admin-listing-row" key={listing.listing_id}>
       {listing.photos[0] ? <img src={listing.photos[0].url} alt="" loading="lazy" /> : <span className="admin-row-placeholder" aria-hidden="true">&#8962;</span>}
-      <div><span className="eyebrow">{listing.area_name ?? listing.room_type.replaceAll("_", " ")}</span><h3>{listing.title}</h3><p>{listing.address}</p></div>
+      <div><span className="eyebrow">{listing.area_name ?? roomTypeLabel(listing.room_type)}</span><h3>{listing.title}</h3><p>Listing #{listing.listing_id}</p></div>
       <div className="admin-row-price"><strong>R {Number(listing.monthly_rent).toLocaleString("en-ZA")}</strong><small>per month</small></div>
-      <span className={`moderation-status ${isPublished ? "is-published" : "is-pending"}`}>{isPublished ? "Published" : isRemoved ? "Removed" : "Needs review"}</span>
+      <span className={`moderation-status ${isPublished ? "is-published" : "is-pending"}`}>{isPublished ? "Approved" : isRemoved ? "Removed" : "Needs review"}</span>
       <button className="secondary-button" type="button" onClick={() => setSelectedListingId(listing.listing_id)} aria-label={`Review ${listing.title}`}>Review &rarr;</button>
     </li>;
 
@@ -250,14 +161,14 @@ export default function AdminModerationDashboardPage({
             <div className="moderation-listing-heading">
               <div>
                 <p className="moderation-listing-type">
-                  {listing.room_type.replaceAll("_", " ")}
+                  {roomTypeLabel(listing.room_type)}
                 </p>
                 <h3>{listing.title}</h3>
               </div>
               <span
                 className={`moderation-status ${isPublished ? "is-published" : "is-pending"}`}
               >
-                {isPublished ? "Published" : isRemoved ? "Removed" : "Needs review"}
+                {isPublished ? "Approved" : isRemoved ? "Removed" : "Needs review"}
               </span>
             </div>
             <p className="moderation-listing-description">
@@ -269,8 +180,8 @@ export default function AdminModerationDashboardPage({
                 R {Number(listing.monthly_rent).toLocaleString("en-ZA")}
                 <span> / month</span>
               </strong>
-              <span>Available {listing.date_available}</span>
-              <span>Listing #{listing.listing_id}</span>
+              <span>Advertised from {accommodationDate(listing.date_available) ?? "Date unavailable"}</span>
+              <span>Deposit R {Number(listing.deposit_amount).toLocaleString("en-ZA")}</span><span>Listing #{listing.listing_id}</span>
             </div>
           </div>
         </div>
@@ -309,7 +220,7 @@ export default function AdminModerationDashboardPage({
                         reason.trim() || undefined,
                       ),
                     "The listing was approved.",
-                      `Approve listing #${listing.listing_id}? It will be published to users.`,
+                      `Approve listing #${listing.listing_id}? Publication still depends on the listing availability rules.`,
                   )
                 }
                 type="button"
@@ -393,8 +304,8 @@ export default function AdminModerationDashboardPage({
                   listing.listing_id,
                   () =>
                     restoreListing(accessToken, listing.listing_id, reason),
-                  "The listing was restored to public search.",
-                  `Restore listing #${listing.listing_id} to public search?`,
+                  "The listing was restored. Public visibility depends on availability.",
+                  `Restore listing #${listing.listing_id}?`,
                 )
               }
               type="button"
@@ -442,273 +353,63 @@ export default function AdminModerationDashboardPage({
 
   return (
     <main className="admin-dashboard">
-      <dialog className="review-dialog" ref={reviewDialog} onCancel={() => setSelectedListingId(null)} onClose={() => setSelectedListingId(null)} aria-labelledby="review-dialog-heading">
-        <header><div><p className="eyebrow">LISTING DETAILS</p><h2 id="review-dialog-heading">Review this room</h2></div><button className="secondary-button" type="button" onClick={() => setSelectedListingId(null)} aria-label="Close listing review">Close &times;</button></header>
-        {notice && <p className="message message-success" role="status">{notice}</p>}
+      <dialog className="review-dialog" ref={reviewDialog} onCancel={() => setSelectedListingId(null)}
+        onClose={() => setSelectedListingId(null)} aria-labelledby="review-dialog-heading">
+        <header><h2 id="review-dialog-heading">Review this room</h2>
+          <button className="secondary-button" type="button" onClick={() => setSelectedListingId(null)}>Close review</button>
+        </header>
         {errorMessage && <p className="message message-error" role="alert">{errorMessage}</p>}
-        {selectedListing && (
-          <ul className="review-dialog-content">
-            {renderListing(
-              selectedListing,
-              selectedListing.status === "removed"
-                ? "removed"
-                : selectedListing.status === "active"
-                  ? "published"
-                  : "pending",
-              true,
-            )}
-          </ul>
-        )}
+        {selectedListing && <ul className="review-dialog-content">{renderListing(selectedListing, listingView, true)}</ul>}
       </dialog>
-      <aside className="admin-sidebar" aria-label="Admin navigation">
-        <a className="admin-brand" href="/" aria-label="Room Rentals home">
-          <span aria-hidden="true">R</span>
-          <strong>Room Rentals</strong>
-        </a>
-        <p className="admin-nav-label">WORKSPACE</p>
-        <nav className="admin-sidebar-nav">
-          <button
-            className="admin-nav-item"
-            onClick={onOpenAdminHome}
-            type="button"
-          >
-            <span aria-hidden="true">⌂</span>
-            Operations home
-          </button>
-          <button
-            className="admin-nav-item"
-            onClick={onOpenUsers}
-            type="button"
-          >
-            <span aria-hidden="true">♙</span>
-            Users and accounts
-          </button>
-          <button className="admin-nav-item active" type="button">
-            <span aria-hidden="true">▦</span>
-            Listings
-          </button>
-          <button
-            className="admin-nav-item"
-            onClick={onOpenVacancies}
-            type="button"
-          >
-            <span aria-hidden="true">⌂</span>
-            Vacancies
-          </button>
-          <button
-            className="admin-nav-item"
-            onClick={onOpenReports}
-            type="button"
-          >
-            <span aria-hidden="true">⚑</span>
-            Reports
-          </button>
-          <button
-            className="admin-nav-item"
-            onClick={onOpenLeads}
-            type="button"
-          >
-            <span aria-hidden="true">⚑</span>
-            Lead disputes
-          </button>
-          <button
-            className="admin-nav-item"
-            onClick={onOpenTrust}
-            type="button"
-          >
-            <span aria-hidden="true">✓</span>
-            Trust review
-          </button>
-          <button
-            className="admin-nav-item"
-            onClick={onOpenNotifications}
-            type="button"
-          >
-            <span aria-hidden="true">◷</span>
-            Notifications
-          </button>
-          <a className="admin-nav-item" href="/">
-            <span aria-hidden="true">↗</span>
-            Browse rooms
-          </a>
-        </nav>
-        <div className="admin-sidebar-account">
-          <span className="admin-avatar" aria-hidden="true">
-            {profile.full_name
-              .split(/\s+/)
-              .slice(0, 2)
-              .map((part) => part[0] ?? "")
-              .join("")
-              .toUpperCase()}
-          </span>
-          <span className="admin-account-name">{profile.full_name}</span>
-        </div>
-      </aside>
 
       <div className="admin-dashboard-main">
         <header className="admin-topbar">
-          <div className="admin-page-heading">
-            <p className="admin-eyebrow">ADMIN WORKSPACE</p>
-            <h1>Listings</h1>
-            <p>Review submissions and manage published rooms.</p>
-          </div>
-          <div className="admin-topbar-actions">
-            <label className="admin-search">
-              <span aria-hidden="true">⌕</span>
-              <span className="visually-hidden">Search listings</span>
-              <input
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search by title, address or ID"
-                type="search"
-                value={searchQuery}
-              />
-            </label>
-            <button
-              className="primary-button admin-reports-button"
-              onClick={onOpenReports}
-              type="button"
-            >
-              Open reports
-            </button>
-            <button
-              className="secondary-button"
-              onClick={onOpenTrust}
-              type="button"
-            >
-              Trust queue
-            </button>
-            <button
-              className="admin-topbar-signout"
-              onClick={onSignOut}
-              type="button"
-            >
-              Sign out
-            </button>
-          </div>
+          <div className="admin-page-heading"><h1>Listing moderation</h1><p>Review submitted accommodation and moderation history.</p></div>
+          {permissions.includes("reports.read") && <AppLink className="secondary-button" href="/admin/reports" onNavigate={onNavigate}>Review listing reports</AppLink>}
         </header>
 
-        <div className="admin-dashboard-content">
-          {errorMessage !== null && (
-            <p className="message message-error" role="alert">
-              {errorMessage}
-            </p>
-          )}
-          {notice !== null && (
-            <p className="message message-success" role="status">
-              {notice}
-            </p>
-          )}
-
-          <section className="admin-stats" aria-label="Listing overview">
-            <article className="admin-stat-card pending-stat">
-              <span className="admin-stat-mark" aria-hidden="true">
-                !
-              </span>
-              <div>
-                <p>Needs review</p>
-                <strong>{isLoading ? "..." : pendingListings.length}</strong>
-                <small>Listings awaiting a decision</small>
-              </div>
-            </article>
-            <article className="admin-stat-card published-stat">
-              <span className="admin-stat-mark" aria-hidden="true">
-                ✓
-              </span>
-              <div>
-                <p>Published</p>
-                <strong>{isLoading ? "..." : publishedListings.length}</strong>
-                <small>Listings currently published</small>
-              </div>
-            </article>
-            <article className="admin-stat-card total-stat">
-              <span className="admin-stat-mark" aria-hidden="true">
-                ▦
-              </span>
-              <div>
-                <p>Listings in view</p>
-                <strong>
-                  {isLoading ? "..." : pendingListings.length + publishedListings.length}
-                </strong>
-                <small>Pending and published listings</small>
-              </div>
-            </article>
-          </section>
-
-          <section
-            className="admin-moderation-panel"
-            aria-labelledby="listings-heading"
-          >
-            <div className="admin-listings-toolbar">
-              <div>
-                <p className="admin-section-eyebrow">PROPERTY MANAGEMENT</p>
-                <h2 id="listings-heading">
-                  {listingView === "pending"
-                    ? "Review queue"
-                    : listingView === "published"
-                      ? "Published listings"
-                      : "Removed listings"}
-                </h2>
-              </div>
-              <div
-                aria-label="Filter listings by status"
-                className="admin-listing-tabs"
-                role="group"
-              >
-                <button
-                  aria-pressed={listingView === "pending"}
-                  className={listingView === "pending" ? "active" : ""}
-                  onClick={() => setListingView("pending")}
-                  type="button"
-                >
-                  Needs review <span>{pendingListings.length}</span>
-                </button>
-                <button
-                  aria-pressed={listingView === "published"}
-                  className={listingView === "published" ? "active" : ""}
-                  onClick={() => setListingView("published")}
-                  type="button"
-                >
-                  Published <span>{publishedListings.length}</span>
-                </button>
-                <button
-                  aria-pressed={listingView === "removed"}
-                  className={listingView === "removed" ? "active" : ""}
-                  onClick={() => setListingView("removed")}
-                  type="button"
-                >
-                  Removed <span>{removedListings.length}</span>
-                </button>
-              </div>
+        <section className="admin-moderation-panel" aria-labelledby="listings-heading">
+          <div className="admin-listings-toolbar">
+            <h2 id="listings-heading">{queue.title}</h2>
+            <div aria-label="Filter listings by status" className="admin-listing-tabs" role="group">
+              {(Object.keys(queues) as ListingView[]).map((view) =>
+                <button type="button" key={view} aria-pressed={listingView === view} className={listingView === view ? "active" : ""}
+                  onClick={() => { setListingView(view); setSelectedListingId(null); setPage(0); setErrorMessage(null); }}>
+                  {queues[view].title}
+                </button>)}
             </div>
-
-            {isLoading && (
-              <p className="admin-listings-state" role="status">
-                Loading listings...
-              </p>
-            )}
-            {!isLoading && filteredListings.length === 0 && (
-              <p className="admin-listings-state">
-                {normalizedSearch.length > 0
-                  ? "No listings match your search."
-                  : listingView === "pending"
-                    ? "No listings are waiting for review."
-                    : listingView === "published"
-                      ? "No published listings are available to hide."
-                      : "No removed listings are available to restore."}
-              </p>
-            )}
-            <ul className="moderation-list">
-              {filteredListings.map((listing) =>
-                renderListing(listing, listingView),
-              )}
-            </ul>
-          </section>
-          <p className="admin-moderation-note">
-            Approving publishes a listing when it is available. Corrections
-            return it to draft. Hiding removes a published listing from public
-            search, and restoration is recorded as a new moderation decision.
-          </p>
-        </div>
+          </div>
+          <div className="admin-queue-search">
+            <label className="workspace-filter">Search this queue
+              <input type="search" value={searchQuery} placeholder="Title, area or listing ID"
+                onChange={(event) => { setSearchQuery(event.target.value); setPage(0); }} />
+            </label>
+          </div>
+          {notice && <p className="message message-success" role="status">{notice}</p>}
+          {errorMessage && !selectedListing && <p className="message message-error" role="alert">{errorMessage}</p>}
+          {listings.result.status === "loading" && <p className="admin-listings-state" role="status">Loading listings…</p>}
+          {listings.result.status === "error" && <div className="admin-listings-state" role="alert">
+            <p>This queue could not be loaded.</p>
+            <button type="button" className="secondary-button" onClick={listings.retry}>Retry queue</button>
+          </div>}
+          {listings.result.status === "success" && (
+            filtered.length === 0 ? <p className="admin-listings-state" role="status">
+              {normalizedSearch ? "No listings match this search." : queue.empty}
+            </p> : <>
+              <p className="admin-queue-count" role="status">{filtered.length} {filtered.length === 1 ? "listing" : "listings"} in this view</p>
+              <ul className="moderation-list">
+                {filtered.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize).map((listing) => renderListing(listing, listingView))}
+              </ul>
+              {filtered.length > pageSize && <nav className="admin-queue-pages" aria-label="Listing review pages">
+                <button className="secondary-button" type="button" disabled={pageIndex === 0} onClick={() => setPage(pageIndex - 1)}>Previous page</button>
+                <span>Page {pageIndex + 1} of {Math.ceil(filtered.length / pageSize)}</span>
+                <button className="secondary-button" type="button" disabled={(pageIndex + 1) * pageSize >= filtered.length}
+                  onClick={() => setPage(pageIndex + 1)}>Next page</button>
+              </nav>}
+            </>
+          )}
+        </section>
+        <p className="admin-moderation-note">Approval and public availability follow separate rules. Corrections return the advertisement to draft.</p>
       </div>
     </main>
   );

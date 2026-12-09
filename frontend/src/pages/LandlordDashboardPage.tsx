@@ -25,6 +25,7 @@ import {
   getMyVacancies,
   getMyVacancySummary,
   type ContactRequest,
+  type InventoryProperty,
   type InventoryRoomRead,
   type ListingAvailability,
   type UserProfile,
@@ -50,7 +51,7 @@ import type {
 } from "../types/listing";
 import { MoreDestinations, WorkspaceHeader } from "../components/LandlordWorkspace";
 import LandlordInventoryPage, { ManagedSpaceUsage, type InventoryView } from "./LandlordInventoryPage";
-import { duplicateTargetPath, focusedVacancyPath, listingManagementPath, propertyPath, PROPERTIES_PATH } from "./inventoryRoutes";
+import { chooseAdvertisementRoomPath, duplicateTargetPath, focusedVacancyPath, listingManagementPath, propertyPath, PROPERTIES_PATH } from "./inventoryRoutes";
 import AdvertisementSaveFeedback from "./AdvertisementSaveFeedback";
 import { AdvertisementReadFeedback } from "./AdvertisementTargetPicker";
 import { advertisementRoomTypes as roomTypes, isAdvertisementSource, isEligibleAdvertisementRoom, isRoomType, readAdvertisementSources } from "./advertisementDuplication";
@@ -58,6 +59,9 @@ import { useDuplicateAdvertisementSave } from "./useDuplicateAdvertisementSave";
 import { canCreateQuickVacancy, vacancyError } from "./inventoryVacancyActions";
 import { registrationError } from "./inventoryRegistrationFields";
 import { useInventoryQuery } from "./useInventoryQuery";
+import { propertyAdvertisementLocation } from "./propertyLocality";
+import PropertyAdvertisementLocation from "./PropertyAdvertisementLocation";
+import { savedAdvertisementTerms } from "./bulkAdvertisementFields";
 import "./LandlordDashboardPage.css";
 
 type LandlordDashboardPageProps = {
@@ -76,7 +80,14 @@ type LandlordDashboardPageProps = {
   focusedVacancy?: { vacancyId: number; propertyId: number };
 };
 
-type QuickVacancyTarget = { roomId: number; propertyId: number; listingId: number; today: string };
+type QuickVacancyTarget = {
+  roomId: number;
+  propertyId: number;
+  listingId: number;
+  today: string;
+  property: InventoryProperty;
+  area?: Area;
+};
 type VacancyFormCheck = { kind: "ready" | "refresh" | "changed"; vacancyId?: number };
 
 type ListingFormFields = {
@@ -211,16 +222,17 @@ export default function LandlordDashboardPage({
   const [activeView, setActiveView] = useState<DashboardView>(advertiseRoomId === undefined ? initialView : "editor");
   const showInventory = inventoryView !== undefined;
   const duplicating = duplicateAdvertisement !== undefined;
-  const propertyAdvert = advertiseRoomId !== undefined && !duplicating;
+  const propertyAdvert = advertiseRoomId !== undefined;
   const duplicateSave = useDuplicateAdvertisementSave(accessToken, duplicateAdvertisement?.roomId);
   const [chosenSource, setChosenSource] = useState(duplicateAdvertisement?.sourceId ?? null);
   const [appliedSource, setAppliedSource] = useState<number | null>(null);
   const [reviewedSuggestions, setReviewedSuggestions] = useState(false);
-  const [showTargetMap, setShowTargetMap] = useState(false);
   const targetTitle = useRef<HTMLInputElement>(null);
   const inventoryPropertyId = inventoryView?.kind === "property" ? inventoryView.propertyId : null;
   const draftOpened = useRef(false);
   const listingSaveInFlight = useRef(false);
+  const [listingActionId, setListingActionId] = useState<number | null>(null);
+  const listingActionInFlight = useRef(false);
   const [advertSignInRequired, setAdvertSignInRequired] = useState(false);
   const loadAdvertRoom = useCallback(async (signal: AbortSignal) => {
     if (advertiseRoomId === undefined) return null;
@@ -266,28 +278,40 @@ export default function LandlordDashboardPage({
   const [amenities, setAmenities] = useState<Amenity[]>([]);
   const [form, setForm] = useState<ListingFormFields>(emptyForm);
   const seededPropertyRoom = useRef<number | null>(null);
-  const propertyArea = areas.find(({ area_id }) => area_id === advertSelection?.property?.area_id);
+  const registeredAreaId = propertyAdvert && advertSelection?.ready ? advertSelection.property?.area_id ?? null : null;
+  const readRegisteredLocality = useCallback(async (signal: AbortSignal) => {
+    if (registeredAreaId === null) return null;
+    const catalogue = await getAreas(undefined, signal);
+    return catalogue.find(({ area_id }) => area_id === registeredAreaId) ?? null;
+  }, [registeredAreaId]);
+  const registeredLocality = useInventoryQuery(readRegisteredLocality);
+  const propertyArea = registeredLocality.result.status === "success" ? registeredLocality.result.data : null;
+  const registeredProperty = advertSelection?.property;
+  const inheritedLocation = registeredProperty ? propertyAdvertisementLocation(registeredProperty, propertyArea) : null;
+  const localityNeedsReview = propertyAdvert && inheritedLocation === null;
   useEffect(() => {
     if (!propertyAdvert || !advertSelection?.ready || seededPropertyRoom.current === advertSelection.room.rentable_space_id) return;
     seededPropertyRoom.current = advertSelection.room.rentable_space_id;
-    setForm((current) => ({ ...current, title: current.title || advertSelection.room.name }));
+    const defaults = savedAdvertisementTerms(advertSelection.room, undefined, []);
+    setForm((current) => ({
+      ...current, title: current.title || advertSelection.room.name,
+      description: current.description || defaults.description || "",
+      roomType: current.roomType || defaults.room_type || "",
+      monthlyRent: current.monthlyRent || defaults.monthly_rent || "",
+      depositAmount: current.depositAmount || defaults.deposit_amount || "",
+    }));
   }, [propertyAdvert, advertSelection]);
+  const seededRoomAmenities = useRef<number | null>(null);
   useEffect(() => {
-    if (!propertyAdvert || !advertSelection?.ready || advertSelection.property?.area_id == null) return;
-    const areaId = advertSelection.property.area_id;
-    const controller = new AbortController();
-    void getAreas(undefined, controller.signal).then((items) => {
-      if (controller.signal.aborted) return;
-      const area = items.find(({ area_id }) => area_id === areaId);
-      if (!area) return;
-      setAreas(items);
-      setForm((current) => ({ ...current, areaName: area.name, address: area.name, googlePlaceId: null, latitude: null, longitude: null }));
-      setReviewedSuggestions(false);
-    }).catch(() => {
-      if (!controller.signal.aborted) setNotice("The property locality could not be loaded. Enter an approved locality or update the property before continuing.");
+    if (!propertyAdvert || !advertSelection?.ready || !amenities.length) return;
+    const room = advertSelection.room;
+    if (seededRoomAmenities.current === room.rentable_space_id) return;
+    seededRoomAmenities.current = room.rentable_space_id;
+    const defaults = savedAdvertisementTerms(room, advertSelection.property?.facility_ids, amenities);
+    setForm((current) => current.amenities.length ? current : {
+      ...current, amenities: defaults.amenities ?? [],
     });
-    return () => controller.abort();
-  }, [propertyAdvert, advertSelection]);
+  }, [propertyAdvert, advertSelection, amenities]);
   const [mapSearchAddress, setMapSearchAddress] = useState("");
   const [editingListingId, setEditingListingId] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -416,7 +440,7 @@ export default function LandlordDashboardPage({
 
   useEffect(() => {
     const query = form.areaName.trim();
-    if (query.length < 2 || (propertyAdvert && propertyArea?.name === query)) {
+    if (propertyAdvert || query.length < 2) {
       setAreaSuggestions([]);
       setAreaSearchError(null);
       return;
@@ -442,7 +466,7 @@ export default function LandlordDashboardPage({
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [form.areaName, propertyAdvert, propertyArea]);
+  }, [form.areaName, propertyAdvert]);
 
   useEffect(() => {
     if (showInventory) return;
@@ -718,6 +742,7 @@ export default function LandlordDashboardPage({
   }
 
   function listingInput(areaId: number, roomType: ListingCreateRequest["room_type"]): ListingCreateRequest {
+    const map = inheritedLocation?.map;
     return {
       area_id: areaId,
       title: form.title,
@@ -725,10 +750,10 @@ export default function LandlordDashboardPage({
       room_type: roomType,
       monthly_rent: form.monthlyRent,
       deposit_amount: form.depositAmount,
-      address: form.address,
-      google_place_id: form.googlePlaceId,
-      latitude: form.googlePlaceId === null ? form.latitude : null,
-      longitude: form.googlePlaceId === null ? form.longitude : null,
+      address: inheritedLocation?.address ?? form.address,
+      google_place_id: propertyAdvert ? (map && "placeId" in map ? map.placeId : null) : form.googlePlaceId,
+      latitude: propertyAdvert ? (map && "latitude" in map ? map.latitude : null) : form.googlePlaceId === null ? form.latitude : null,
+      longitude: propertyAdvert ? (map && "longitude" in map ? map.longitude : null) : form.googlePlaceId === null ? form.longitude : null,
       date_available: form.dateAvailable,
       amenities: form.amenities,
     };
@@ -737,12 +762,12 @@ export default function LandlordDashboardPage({
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (listingSaveInFlight.current || (advertiseRoomId !== undefined && !advertSelection?.ready)
-      || (propertyAdvert && !reviewedSuggestions)) return;
-    if (form.areaName.trim() === "") {
+      || (propertyAdvert && (!reviewedSuggestions || localityNeedsReview))) return;
+    if (!propertyAdvert && form.areaName.trim() === "") {
       setErrorMessage("Enter the area or suburb for this room.");
       return;
     }
-    if (form.address.trim() === "") {
+    if (!propertyAdvert && form.address.trim() === "") {
       setErrorMessage("Enter or select the room address.");
       return;
     }
@@ -753,17 +778,13 @@ export default function LandlordDashboardPage({
 
     if (duplicating) {
       if (!sourceReviewed || duplicateSave.locked || !advertSelection?.ready || advertSelection.room.property_id === null) return;
-      const area = areaChoices.find((item) => item.name.trim().toLowerCase() === form.areaName.trim().toLowerCase());
-      if (!area) {
-        setErrorMessage("Choose an existing area or suburb from the suggestions.");
-        return;
-      }
+      if (!inheritedLocation) return;
       if (!form.title.trim() || !form.description.trim() || !form.dateAvailable) {
         setErrorMessage("Enter a title, description and advertised availability date.");
         return;
       }
       setErrorMessage(null);
-      duplicateSave.submit(listingInput(area.area_id, form.roomType), advertSelection.room.property_id);
+      duplicateSave.submit(listingInput(inheritedLocation.area_id, form.roomType), advertSelection.room.property_id);
       return;
     }
 
@@ -774,8 +795,7 @@ export default function LandlordDashboardPage({
     setNotice(null);
 
     try {
-      const area = propertyAdvert && propertyArea?.name === form.areaName.trim()
-        ? propertyArea : await resolveArea(accessToken, form.areaName.trim());
+      const area = propertyArea ?? await resolveArea(accessToken, form.areaName.trim());
       setAreas((current) =>
         current.some((existing) => existing.area_id === area.area_id)
           ? current
@@ -784,7 +804,7 @@ export default function LandlordDashboardPage({
       const payload = listingInput(area.area_id, form.roomType);
 
       if (editingListingId === null) {
-        const listing = await createListing(accessToken, payload, advertiseRoomId);
+        const listing = await createListing(accessToken, payload, advertiseRoomId, undefined, advertSelection?.room.row_version);
         if (advertiseRoomId !== undefined) {
           onNavigate(listingManagementPath(listing.listing_id));
           return;
@@ -807,7 +827,7 @@ export default function LandlordDashboardPage({
       setErrorMessage(advertiseRoomId === undefined ? getErrorMessage(error) : registrationError(error, false));
       if (advertiseRoomId !== undefined && error instanceof ApiError) {
         if (error.statusCode === 401) setAdvertSignInRequired(true);
-        if (error.statusCode === 409) advertRoomQuery.retry();
+        if ([409, 412].includes(error.statusCode)) advertRoomQuery.retry();
       }
     } finally {
       listingSaveInFlight.current = false;
@@ -835,6 +855,7 @@ export default function LandlordDashboardPage({
     ]);
     return {
       room,
+      property,
       eligible: room.property_id === propertyId && canCreateQuickVacancy(room, property.archived_at === null),
     };
   }
@@ -859,9 +880,17 @@ export default function LandlordDashboardPage({
         setInventoryRentalRefresh((version) => version + 1);
         return;
       }
+      const { property } = latest;
+      const area = property.area_id === listing.area_id && listing.area_name
+        ? { area_id: listing.area_id, name: listing.area_name }
+        : property.area_id === null ? undefined : await getAreas(undefined, controller.signal)
+          .then((choices) => choices.find((candidate) => candidate.area_id === property.area_id))
+          .catch(() => undefined);
+      if (controller.signal.aborted) return;
       startMarkVacant(listing);
+      setVacancyRent(latest.room.advertisement_defaults?.monthly_rent || String(listing.monthly_rent));
       const today = latest.room.rental_state.as_of_date;
-      setQuickTarget({ roomId, propertyId, listingId, today });
+      setQuickTarget({ roomId, propertyId, listingId, today, property, area });
       if (listing.date_available < today) setVacancyAvailabilityDate(today);
     } catch (error: unknown) {
       if (!controller.signal.aborted) {
@@ -1032,6 +1061,9 @@ export default function LandlordDashboardPage({
     action: (token: string, id: number) => Promise<Listing>,
     successMessage: string,
   ): Promise<void> {
+    if (listingActionInFlight.current) return;
+    listingActionInFlight.current = true;
+    setListingActionId(listingId);
     setErrorMessage(null);
     setNotice(null);
     try {
@@ -1040,6 +1072,9 @@ export default function LandlordDashboardPage({
       await refreshListings();
     } catch (error: unknown) {
       setErrorMessage(getErrorMessage(error));
+    } finally {
+      listingActionInFlight.current = false;
+      setListingActionId(null);
     }
   }
 
@@ -1181,7 +1216,7 @@ export default function LandlordDashboardPage({
   };
   const workspaceDescriptions: Record<DashboardView, string> = {
     overview: "See what needs attention across your properties.",
-    listings: "Manage your existing rooms and their information.",
+    listings: "Prepare and manage advertisements for your registered rooms.",
     vacancies:
       "Manage room availability, expected availability dates and vacancy lifecycle.",
     enquiries: "Review initial tenant requests linked to specific vacancies.",
@@ -1249,8 +1284,8 @@ export default function LandlordDashboardPage({
                 <dd>{vacancyListing.room_type.replaceAll("_", " ")}</dd>
               </div>
               <div>
-                <dt>Address</dt>
-                <dd>{vacancyListing.address}</dd>
+                <dt>Advertised locality</dt>
+                <dd>{vacancyListing.area_name || "Locality unavailable"}</dd>
               </div>
               <div>
                 <dt>
@@ -1265,6 +1300,7 @@ export default function LandlordDashboardPage({
                 </dd>
               </div>
             </dl>
+            {quickTarget && <PropertyAdvertisementLocation property={quickTarget.property} area={quickTarget.area} onNavigate={onNavigate} />}
             {errorMessage !== null && (
               <p className="message message-error" role="alert">
                 {errorMessage}
@@ -1378,12 +1414,14 @@ export default function LandlordDashboardPage({
             onCreateVacancy={(room) => void startQuickVacancy(room)}
             vacancyLoadingId={quickLoadingId}
             rentalRefresh={inventoryRentalRefresh}
+            onInventoryChanged={() => setOverviewRefreshVersion((version) => version + 1)}
             onBulkVacanciesSaved={() => {
               setInventoryRentalRefresh((version) => version + 1);
               setOverviewRefreshVersion((version) => version + 1);
               setVacancyRefreshVersion((version) => version + 1);
             }}
             vacancyFeedback={quickFeedback?.propertyId === inventoryPropertyId ? quickFeedback : null}
+            advancedRooms={query.get("view") === "rooms"}
             view={inventoryView}
           />
         ) : <>
@@ -1392,10 +1430,10 @@ export default function LandlordDashboardPage({
           description={workspaceDescriptions[activeView]}
           action={activeView === "overview"
             ? <AppLink className="primary-button" href={PROPERTIES_PATH} onNavigate={onNavigate}>Manage properties</AppLink>
-            : activeView === "listings" ? <button className="primary-button landlord-add-listing" type="button"
-                onClick={() => { setEditingListingId(null); setForm(emptyForm); setMapSearchAddress(""); setActiveView("editor"); }}>
+            : activeView === "listings" ? <AppLink className="primary-button landlord-add-listing"
+                href={chooseAdvertisementRoomPath()} onNavigate={onNavigate}>
                 Prepare advertisement
-              </button> : undefined}
+              </AppLink> : undefined}
         />
         {activeView === "overview" && (
           <div className="workspace-overview">
@@ -1489,8 +1527,10 @@ export default function LandlordDashboardPage({
 
         {activeView === "future" && !isLoading && (
           <LandlordRentalInterestsPanel
+            key={accessToken}
             accessToken={accessToken}
             listings={listings}
+            onNavigate={onNavigate}
           />
         )}
 
@@ -1842,9 +1882,23 @@ export default function LandlordDashboardPage({
             </fieldset>
           )}
           {(!duplicating || (appliedSource !== null && duplicateSave.state.kind !== "saved")) && <form className="landlord-form" onSubmit={handleSubmit}>
-            {duplicating && appliedSource !== null && <p className="landlord-form-hint">Enter a new title, area, advertised address and date for this room.</p>}
+            {duplicating && appliedSource !== null && <p className="landlord-form-hint">Review the title and enter the advertised date for this room.</p>}
             <fieldset className="advertisement-form-fields" disabled={duplicating && (appliedSource === null || duplicateSave.locked)}>
-            {propertyAdvert && <p className="landlord-form-hint"><strong>{advertSelection?.property?.name}</strong>{propertyArea && ` · ${propertyArea.name}`}</p>}
+            {registeredProperty && propertyAdvert && <div>
+              <PropertyAdvertisementLocation property={registeredProperty} area={propertyArea} onNavigate={onNavigate} />
+              {registeredAreaId !== null && localityNeedsReview && (registeredLocality.result.status === "loading" ? (
+                <p role="status">Loading the registered locality…</p>
+              ) : (
+                <div className="inventory-feedback inventory-feedback-error">
+                  <p role="status">{registeredLocality.result.status === "error"
+                    ? "The registered locality is temporarily unavailable. Your other entries are still here."
+                    : "The saved locality could not be found in the area catalogue."}</p>
+                  {registeredLocality.result.status === "error" && (
+                    <button type="button" className="secondary-button" onClick={registeredLocality.retry}>Retry locality</button>
+                  )}
+                </div>
+              ))}
+            </div>}
             <h3 className="editor-section-title">{propertyAdvert ? "Review advertisement" : "1. Introduce your room"}</h3>
             <label>
               Room title
@@ -1869,7 +1923,7 @@ export default function LandlordDashboardPage({
             </label>
             {!propertyAdvert && <h3 className="editor-section-title">2. Location, price &amp; availability</h3>}
             <div className="landlord-form-grid">
-              {(!propertyAdvert || !propertyArea) && <label>
+              {!propertyAdvert && <label>
                 Area or suburb
                 <input
                   autoComplete="off"
@@ -1888,8 +1942,7 @@ export default function LandlordDashboardPage({
                   ))}
                 </datalist>
                 <small className="landlord-area-hint">
-                  {duplicating ? "Choose an existing area from the suggestions."
-                    : "If your area is not suggested, enter its name and it will be saved with your room."}
+                  If your area is not suggested, enter its name and it will be saved with your room.
                 </small>
               </label>}
               <label>
@@ -1935,7 +1988,7 @@ export default function LandlordDashboardPage({
                   value={form.depositAmount}
                 />
               </label>
-              {(!propertyAdvert || !propertyArea) && <label>
+              {!propertyAdvert && <label>
                 Address (shown to renters)
                 <input
                   autoComplete="street-address"
@@ -1945,9 +1998,8 @@ export default function LandlordDashboardPage({
                   required
                   value={form.address}
                 />
-                {(duplicating || propertyAdvert) && <small>Use only information you approve for public display. A suburb or area name is sufficient.</small>}
               </label>}
-              {((!duplicating && !propertyAdvert) || showTargetMap) && <label>
+              {!propertyAdvert && <label>
                 Search and select an address
                 <GoogleAddressSearch
                   onChange={updateAddress}
@@ -1977,22 +2029,17 @@ export default function LandlordDashboardPage({
                 Area suggestions could not be loaded: {areaSearchError} {duplicating ? "Change the search to try again." : "You can still enter any area name."}
               </p>
             )}
-            {duplicating && <button className="secondary-button advertisement-map-toggle" type="button"
-              aria-expanded={showTargetMap} onClick={() => setShowTargetMap((current) => !current)}>
-              {showTargetMap ? "Hide map options" : "Add a map location (optional)"}
-            </button>}
-            {((!duplicating && !propertyAdvert) || showTargetMap) && <div className="landlord-location-picker">
+            {!propertyAdvert && <div className="landlord-location-picker">
               <h3>Room location preview</h3>
               <p>
                 Your exact pin is private. Public room details will show only
                 an approximate location.
               </p>
               <p>
-                Drag the pin to adjust its location. Moving it clears the
-                selected Google Place ID and saves the adjusted coordinates.
+                You can adjust a pin supplied independently. A location selected from Google Maps uses its Place ID.
               </p>
               <RoomMap
-                draggable={!duplicateSave.locked}
+                draggable={!duplicateSave.locked && !form.googlePlaceId}
                 label="Choose the room's map location"
                 onPointChange={updateMapPoint}
                 placeId={form.googlePlaceId}
@@ -2032,7 +2079,7 @@ export default function LandlordDashboardPage({
                 </label>
               ))}
             </fieldset>
-            {propertyAdvert && <label className="advertisement-suggestion-confirmation">
+            {propertyAdvert && !duplicating && !localityNeedsReview && <label className="advertisement-suggestion-confirmation">
               <input type="checkbox" required checked={reviewedSuggestions} onChange={(event) => setReviewedSuggestions(event.target.checked)} />
               <span>I confirm the advertised locality, whole-room rent, deposit, date and room details. This saves a private draft for separate moderation and vacancy steps.</span>
             </label>}
@@ -2043,7 +2090,7 @@ export default function LandlordDashboardPage({
             <div className="landlord-form-actions">
               <button
                 className="primary-button landlord-form-submit"
-                disabled={isSaving || (duplicating && !sourceReviewed) || (propertyAdvert && !reviewedSuggestions)}
+                disabled={isSaving || (duplicating && !sourceReviewed) || (propertyAdvert && (localityNeedsReview || !reviewedSuggestions))}
                 type="submit"
               >
                 {isSaving
@@ -2104,7 +2151,7 @@ export default function LandlordDashboardPage({
           {isLoading && <p role="status">Loading your rooms...</p>}
           {!isLoading && listings.length === 0 && (
             <p className="landlord-empty-state">
-              You do not have any rooms yet. Choose Prepare advertisement to create your first draft.
+              No advertisements yet. Choose a registered room to prepare a draft.
             </p>
           )}
           {!isLoading &&
@@ -2281,22 +2328,23 @@ export default function LandlordDashboardPage({
                         )}
                         <button
                           className="secondary-button danger-button"
+                          disabled={listingActionId !== null}
                           onClick={() => {
                             if (
                               window.confirm(
-                                `Close “${listing.title}”? The room will no longer appear in public search and cannot be edited.`,
+                                `Close “${listing.title}”? This closes the advertisement in public search. The room stays in your property inventory.`,
                               )
                             ) {
                               void handleListingAction(
                                 listing.listing_id,
                                 withdrawListing,
-                                "Your room was closed.",
+                                "Advertisement closed. The room is still in your property inventory.",
                               );
                             }
                           }}
                           type="button"
                         >
-                          Close room
+                          {listingActionId === listing.listing_id ? "Closing advertisement..." : "Close advertisement"}
                         </button>
                       </>
                     )}

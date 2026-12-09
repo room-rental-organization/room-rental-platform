@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
 
 import {
   addAdminSupportCaseNote,
   assignAdminSupportCase,
   getAdminSupportCaseHistory,
   getAdminSupportCases,
-  getMyAdminPermissions,
   updateAdminSupportCase,
-  type AdminPermission,
   type AdminSupportCaseRecord,
   type SupportCaseCategory,
   type SupportCaseHistoryRecord,
@@ -61,7 +60,7 @@ export default function AdminSupportCasesPage({
   onBack,
 }: AdminSupportCasesPageProps) {
   const [cases, setCases] = useState<AdminSupportCaseRecord[]>([]);
-  const [permissions, setPermissions] = useState<AdminPermission[]>([]);
+  const { permissions } = useAdminWorkspace();
   const [statusFilter, setStatusFilter] = useState<SupportCaseStatus | "">("open");
   const [categoryFilter, setCategoryFilter] = useState<SupportCaseCategory | "">("");
   const [query, setQuery] = useState("");
@@ -99,16 +98,12 @@ export default function AdminSupportCasesPage({
     let active = true;
     async function load(): Promise<void> {
       try {
-        const [currentPermissions, currentCases] = await Promise.all([
-          getMyAdminPermissions(accessToken),
-          getAdminSupportCases(accessToken, {
+        const currentCases = await getAdminSupportCases(accessToken, {
             status: statusFilter || undefined,
             category: categoryFilter || undefined,
             query: appliedQuery || undefined,
-          }),
-        ]);
+          });
         if (active) {
-          setPermissions(currentPermissions);
           setCases(currentCases);
           setErrorMessage(null);
         }

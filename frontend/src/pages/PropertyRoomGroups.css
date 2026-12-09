@@ -1,0 +1,23 @@
+.property-room-groups { display: grid; gap: 12px; min-width: 0; }
+.property-room-groups .inventory-section-title { margin: 5px 0 0; }
+.inventory-metrics.group-property-counts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr)); }
+.accommodation-group-list {
+  display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 385px), 1fr));
+  list-style: none; margin: 0; padding: 0;
+}
+.accommodation-group { align-content: start; display: grid; gap: 9px; min-width: 0; overflow-wrap: anywhere; }
+.accommodation-group > p { color: var(--inventory-secondary); font-size: .9rem; white-space: pre-wrap; }
+.group-room-counts {
+  background: #edf4ef; border-radius: 9px; display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 92px), 1fr)); padding: 10px;
+}
+.group-room-counts dt { color: var(--inventory-secondary); font-size: .8rem; }
+.group-room-counts dd { font-weight: 700; }
+.group-operation { display: grid; gap: 12px; max-width: 760px; }
+.group-operation fieldset { border: 0; display: grid; gap: 12px; margin: 0; min-width: 0; padding: 0; }
+.group-operation :is(h3, h4) { margin: 0; }
+.group-operation .primary-button, .property-toolbar > .primary-button { margin: 0; width: auto; }
+.group-operation ul { margin: 0; }
+.inventory-advanced-rooms > summary {
+  color: var(--landlord-green-dark, #244f3d); cursor: pointer; font-weight: 700; min-height: 44px; padding-block: 9px;
+}

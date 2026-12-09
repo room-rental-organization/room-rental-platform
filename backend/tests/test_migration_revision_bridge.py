@@ -32,7 +32,9 @@ class MigrationRevisionBridgeTests(unittest.TestCase):
             set(merge.down_revision),
             {"20261127_26", "20261201_11"},
         )
-        self.assertEqual(self.script.get_heads(), ["20261208_02"])
+        self.assertEqual(self.script.get_heads(), ["20261209_02"])
+        self.assertEqual(self.script.get_revision("20261209_02").down_revision, "20261209_01")
+        self.assertEqual(self.script.get_revision("20261209_01").down_revision, "20261208_02")
         self.assertEqual(self.script.get_revision("20261208_01").down_revision, "20261207_02")
         audit = self.script.get_revision("20261202_05")
         self.assertEqual(audit.down_revision, "20261202_04")

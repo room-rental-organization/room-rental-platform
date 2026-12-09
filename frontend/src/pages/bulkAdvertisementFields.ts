@@ -1,6 +1,6 @@
 ﻿import {
   ApiError, type BulkAdvertisementDefaults, type BulkAdvertisementDetails, type BulkAdvertisementError,
-  type BulkAdvertisementRequest, type BulkAdvertisementResponse, type InventoryRoom,
+  type BulkAdvertisementRequest, type BulkAdvertisementResponse, type InventoryRoom, type RoomAdvertisementDefaults,
 } from "../api";
 import { isEligibleAdvertisementRoom, isRoomType } from "./advertisementDuplication";
 
@@ -18,6 +18,35 @@ export type SharedAdvertisementFields = {
 export const emptyAdvertisementDefaults: SharedAdvertisementFields = {
   description: "", room_type: "", monthly_rent: "", deposit_amount: "", amenities: [],
 };
+
+export function savedAdvertisementTerms(
+  room: InventoryRoom, facilityIds: number[] | null | undefined, catalogue: { amenity_id: number; name: string }[],
+): Partial<SharedAdvertisementFields> {
+  const saved = room.advertisement_defaults;
+  const ids = new Set([...(facilityIds ?? []), ...(saved?.amenity_ids ?? [])]);
+  const amenities = catalogue.filter(({ amenity_id }) => ids.has(amenity_id)).map(({ name }) => name);
+  return {
+    ...(saved?.description && { description: saved.description }),
+    ...(saved?.room_type && { room_type: saved.room_type }),
+    ...(saved?.monthly_rent && { monthly_rent: saved.monthly_rent }),
+    ...(saved?.deposit_amount != null && { deposit_amount: saved.deposit_amount }),
+    ...(amenities.length && { amenities }),
+  };
+}
+
+export function roomDefaultsPayload(
+  fields: SharedAdvertisementFields, options: { amenity_id: number; name: string }[], additionalAmenities: string[] = [],
+): RoomAdvertisementDefaults {
+  const amenities = new Set([...additionalAmenities, ...fields.amenities]);
+  const ids = options.filter(({ name }) => amenities.has(name)).map(({ amenity_id }) => amenity_id).sort((a, b) => a - b);
+  return {
+    ...(fields.room_type && { room_type: fields.room_type }),
+    ...(fields.monthly_rent.trim() && { monthly_rent: fields.monthly_rent.trim() }),
+    ...(fields.deposit_amount.trim() && { deposit_amount: fields.deposit_amount.trim() }),
+    ...(fields.description.trim() && { description: fields.description.trim() }),
+    ...(ids.length && { amenity_ids: ids }),
+  };
+}
 
 export const sharedAdvertisementFields = {
   description: "Description", room_type: "Room type", monthly_rent: "Monthly rent",
@@ -121,10 +150,10 @@ export function validateAdvertisementTarget(
 
 function wireShared(fields: Partial<SharedAdvertisementFields>): BulkAdvertisementDefaults {
   const result: BulkAdvertisementDefaults = {};
-  if (fields.description !== undefined) result.description = fields.description.trim();
+  if (fields.description?.trim()) result.description = fields.description.trim();
   if (fields.room_type !== undefined && isRoomType(fields.room_type)) result.room_type = fields.room_type;
-  if (fields.monthly_rent !== undefined) result.monthly_rent = fields.monthly_rent.trim();
-  if (fields.deposit_amount !== undefined) result.deposit_amount = fields.deposit_amount.trim();
+  if (fields.monthly_rent?.trim()) result.monthly_rent = fields.monthly_rent.trim();
+  if (fields.deposit_amount?.trim()) result.deposit_amount = fields.deposit_amount.trim();
   if (fields.amenities !== undefined) result.amenities = [...fields.amenities];
   return result;
 }

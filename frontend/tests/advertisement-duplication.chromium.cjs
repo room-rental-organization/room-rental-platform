@@ -332,9 +332,7 @@ async function run() {
   }
   async function fill(text) {
     await edit(title, text);
-    await edit(areaField, "Parkview");
-    await until("Boolean(document.querySelector('#landlord-area-suggestions option[value=Parkview]'))", "matching existing area");
-    await edit(address, "Target advertised address");
+    await has("Public locality: Parkview");
     await edit(date, "2027-01-26");
     await evaluate(lookup(confirm) + ".click()");
     assert.equal(await evaluate(lookup(save) + ".disabled"), false);
@@ -345,6 +343,7 @@ async function run() {
   await until("document.querySelector('#auth-heading') !== null", "sign-in page");
   await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-a')");
   await navigate("/landlord/properties/11");
+  await click(".inventory-advanced-rooms > summary", "Advanced management");
   await has("Garden room");
   await click(".inventory-room-card:first-child summary", "More room actions");
   await click(".inventory-room-card:first-child a", "Duplicate Advertisement Details");
@@ -356,10 +355,13 @@ async function run() {
   await useSource();
   assert.equal(await evaluate(lookup(description) + ".value"), source.description);
   assert.equal(await evaluate(lookup(form + " input[type=number][min='0']") + ".value"), "0.00");
-  for (const field of [title, areaField, address, date]) assert.equal(await evaluate(lookup(field) + ".value"), "");
+  assert.equal(await evaluate(lookup(title) + ".value"), "Garden room");
+  assert.equal(await evaluate(lookup(date) + ".value"), "");
+  assert.equal(await evaluate(lookup(areaField)), null);
+  assert.equal(await evaluate(lookup(address)), null);
   assert.equal(await evaluate(lookup(save) + ".disabled"), true);
   assert.ok(!(await evaluate("document.body.innerText")).includes(source.address));
-  assert.ok(!(await evaluate("document.body.innerText")).includes(property.private_address));
+  await has("Private property address: " + property.private_address);
   assert.equal(await evaluate("document.querySelectorAll('#listing-form input[type=file]').length"), 0);
   await edit(description, "Edited copy for this room.", "HTMLTextAreaElement");
   await fill("Independent garden advertisement");
@@ -373,7 +375,7 @@ async function run() {
   assert.equal(drafts.length, 1);
   assert.deepEqual(drafts[0].input, {
     area_id: 1, title: "Independent garden advertisement", description: "Edited copy for this room.",
-    room_type: "single_room", monthly_rent: "3200.00", deposit_amount: "0.00", address: "Target advertised address",
+    room_type: "single_room", monthly_rent: "3200.00", deposit_amount: "0.00", address: "Parkview",
     date_available: "2027-01-26", google_place_id: null, latitude: null, longitude: null, amenities: [], rentable_space_id: 101,
   });
   assert.equal(JSON.stringify(source), originalSource);
@@ -420,7 +422,7 @@ async function run() {
   await click(save, "Save draft");
   await has("Retry same details");
   const failed = drafts.at(-1).raw;
-  assert.equal(await evaluate(lookup(address) + ".matches(':disabled')"), true);
+  assert.equal(await evaluate(lookup(title) + ".matches(':disabled')"), true);
   mode = "create";
   await click(".advertisement-save-feedback button", "Retry same details");
   await has("Draft saved");
@@ -443,7 +445,9 @@ async function run() {
   await navigate(duplicate(106));
   await has("Open existing advertisement");
   await navigate("/landlord/properties/11");
-  await click(".inventory-management a", "Register Similar Room");
+  await click(".inventory-advanced-rooms > summary", "Advanced management");
+  await click(".inventory-management summary", "Manual room registration");
+  await click(".inventory-management a", "Register a similar room");
   await has("Enter a new physical room name and reference");
   const roomName = ".inventory-registration input[maxlength='150']";
   const roomReference = ".inventory-registration input[maxlength='64']";
@@ -471,6 +475,7 @@ async function run() {
   await has("Check the details");
   assert.equal(rooms.find((item) => item.rentable_space_id === 160).listing_id, null);
   await click(".advertisement-save-feedback a", "Back to property");
+  await click(".inventory-advanced-rooms > summary", "Advanced management");
   await has("New independent room");
   await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-b')");
   await navigate("/landlord/properties/advertisements/201/duplicate");

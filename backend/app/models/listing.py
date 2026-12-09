@@ -21,6 +21,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import ENUM
+from sqlalchemy.orm import query_expression
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
 from app.db.base import Base
@@ -153,6 +154,8 @@ class Listing(Base):
         lazy="selectin",
         order_by="ListingPhoto.photo_id",
     )
+    public_opening_date: Mapped[date | None] = query_expression()
+    public_strict_cohort: Mapped[bool | None] = query_expression()
     vacancies: Mapped[list["Vacancy"]] = relationship(
         back_populates="listing",
         cascade="save-update, merge",

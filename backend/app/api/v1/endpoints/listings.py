@@ -1,4 +1,5 @@
 import logging
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from sqlalchemy.exc import SQLAlchemyError
@@ -8,6 +9,7 @@ from app.db.session import get_db
 from app.repositories.listing_repository import ListingRepository
 from app.schemas.listing import PublicListingResponse
 from app.schemas.location import PublicListingLocationResponse
+from app.services.catalogue_search import CataloguePage, CatalogueSearch, InvalidCatalogueCursor, search_catalogue
 from app.services.google_places import GooglePlacesError
 from app.services.listing_service import ListingService
 
@@ -87,6 +89,19 @@ def list_public_listings(
             status_code=503,
             detail="Listing data is temporarily unavailable.",
         ) from exc
+
+
+@router.get("/search", response_model=CataloguePage)
+def search_public_catalogue(
+    filters: Annotated[CatalogueSearch, Query()],
+    db: Session = Depends(get_db),
+) -> CataloguePage:
+    try:
+        return search_catalogue(db, filters)
+    except InvalidCatalogueCursor:
+        raise HTTPException(422, "Search cursor is expired or does not match these filters.") from None
+    except SQLAlchemyError:
+        raise HTTPException(503, "Listing search is temporarily unavailable.") from None
 
 
 @router.get("/{listing_id}", response_model=PublicListingResponse)

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
+
 import {
   dismissAdminLeadDispute,
   getAdminLeadDisputes,
@@ -62,6 +64,9 @@ export default function AdminLeadDisputesPage({
   onBackToDashboard,
   onSignOut,
 }: AdminLeadDisputesPageProps) {
+  const { permissions, confirmAction } = useAdminWorkspace();
+  const canResolve = permissions.includes("disputes.resolve");
+  const [query, setQuery] = useState("");
   const [disputes, setDisputes] = useState<AdminLeadDispute[]>([]);
   const [selectedStages, setSelectedStages] = useState<
     Record<number, LeadStage>
@@ -115,6 +120,7 @@ export default function AdminLeadDisputesPage({
     dispute: AdminLeadDispute,
     disposition: "resolve" | "dismiss",
   ): Promise<void> {
+    if (!canResolve || busyLeadId !== null) return;
     const reason = reasons[dispute.lead_id]?.trim() ?? "";
     if (reason.length === 0) {
       setErrorMessage("Enter a reason for this dispute decision.");
@@ -124,7 +130,7 @@ export default function AdminLeadDisputesPage({
       disposition === "resolve"
         ? `Resolve the dispute for lead #${dispute.lead_id} as ${selectedStages[dispute.lead_id] ?? dispute.stage}?`
         : `Dismiss the dispute for lead #${dispute.lead_id} without changing its stage?`;
-    if (!window.confirm(confirmation)) {
+    if (!await confirmAction(confirmation)) {
       return;
     }
 
@@ -183,7 +189,7 @@ export default function AdminLeadDisputesPage({
         >
           <div>
             <p className="eyebrow">ADMIN WORKSPACE · LEAD MANAGEMENT</p>
-            <h1 id="admin-lead-disputes-heading">Lead dispute queue</h1>
+            <h1 id="admin-lead-disputes-heading">Rental disputes</h1>
             <p className="intro">
               Review tenant reports, lead-stage history, and make an audited
               decision. Welcome, {profile.full_name}.
@@ -233,6 +239,9 @@ export default function AdminLeadDisputesPage({
           <p>No open lead disputes need review.</p>
         )}
 
+        <label className="workspace-filter">Search open disputes
+          <input type="search" value={query} placeholder="Listing or lead ID" onChange={(event) => setQuery(event.target.value)} />
+        </label>
         <ol
           aria-label="Open lead disputes"
           style={{
@@ -243,7 +252,7 @@ export default function AdminLeadDisputesPage({
             padding: 0,
           }}
         >
-          {disputes.map((dispute) => {
+          {disputes.filter(({ listing_title, lead_id }) => `${listing_title} ${lead_id}`.toLowerCase().includes(query.trim().toLowerCase())).map((dispute) => {
             const reason = reasons[dispute.lead_id] ?? "";
             const isBusy = busyLeadId === dispute.lead_id;
             return (
@@ -275,6 +284,7 @@ export default function AdminLeadDisputesPage({
                   </span>
                 </header>
 
+                <details className="admin-context"><summary>Review dispute</summary><div className="admin-context-inner">
                 <dl
                   style={{
                     display: "grid",
@@ -386,6 +396,7 @@ export default function AdminLeadDisputesPage({
                   )}
                 </section>
 
+                {canResolve && <>
                 <label style={{ display: "grid", gap: 6 }}>
                   Resolution reason (required)
                   <textarea
@@ -393,7 +404,7 @@ export default function AdminLeadDisputesPage({
                     onChange={(event) =>
                       setReasons((current) => ({
                         ...current,
-                        [dispute.lead_id]: event.currentTarget.value,
+                        [dispute.lead_id]: event.target.value,
                       }))
                     }
                     required
@@ -451,13 +462,15 @@ export default function AdminLeadDisputesPage({
                     Dismiss dispute
                   </button>
                 </div>
-                <p style={{ color: "#77868d", fontSize: 12, margin: 0 }}>
+                </>}
+                <p style={{ color: "#53665e", fontSize: 12, margin: 0 }}>
                   Dismissing preserves the lead’s current conversion stage.
                   Resolving records your selected stage. This is a separate
                   decision from report closure; closed reports remain available
                   in this queue until the lead dispute is decided. Rental
                   completion must use the vacancy workflow.
                 </p>
+                </div></details>
               </li>
             );
           })}

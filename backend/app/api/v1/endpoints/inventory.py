@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Path, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
@@ -28,6 +28,7 @@ from app.schemas.inventory import (
     PropertyPage,
     PropertyPageWithSpaceCounts,
     PropertyResponse,
+    PropertyRoomDefaultsUpdate,
     PropertyUpdate,
     RentableSpaceCreate,
     RentableSpacePage,
@@ -42,10 +43,12 @@ from app.schemas.listing_draft_batch import (
     SharedDraftFields,
 )
 from app.schemas.vacancy_batch import BulkVacancyRequest, BulkVacancyResponse, VacancyBatchIssue, VacancyTarget
+from app.services.photo_storage import photo_content_matches_type
 from app.services.rental_state_token import BUSINESS_ZONE
 from app.services.vacancy_batch_service import VacancyBatchError, VacancyBatchService
 from app.services.listing_draft_batch_service import ListingDraftBatchError, ListingDraftBatchService
 from app.services.inventory_service import (
+    InventoryAmenityError,
     InventoryAreaError,
     InventoryBulkRegistrationError,
     InventoryConflictError,
@@ -54,6 +57,7 @@ from app.services.inventory_service import (
     InventoryNotFoundError,
     InventoryService,
     InventoryStaleVersionError,
+    PropertyRegistrationMetadataUnavailable,
 )
 
 
@@ -195,6 +199,13 @@ def _inventory_errors() -> Iterator[None]:
         raise HTTPException(412, "Inventory version no longer matches.", headers=_PRIVATE_HEADERS) from None
     except InventoryAreaError:
         raise HTTPException(422, "Area does not exist.", headers=_PRIVATE_HEADERS) from None
+    except InventoryAmenityError:
+        raise HTTPException(422, "Select amenities from the current catalogue.", headers=_PRIVATE_HEADERS) from None
+    except PropertyRegistrationMetadataUnavailable:
+        raise HTTPException(503, {
+            "code": "property_registration_schema_outdated",
+            "message": "The property was not saved. Saved map details and facilities require a database update.",
+        }, headers=_PRIVATE_HEADERS) from None
     except SQLAlchemyError:
         raise HTTPException(503, "Inventory is temporarily unavailable.", headers=_PRIVATE_HEADERS) from None
 
@@ -208,11 +219,11 @@ def _resource_headers(response: Response, row_version: int) -> None:
 def list_properties(
     response: Response, landlord: Landlord, service: Service,
     cursor: Cursor = None, limit: Limit = 50, archived: bool | None = None,
-    space_counts: bool = False,
+    space_counts: bool = False, query: Annotated[str | None, Query(max_length=150)] = None,
 ) -> PropertyPage:
     with _inventory_errors():
         result = service.list_properties(
-            landlord.user_id, cursor=cursor, limit=limit, archived=archived, space_counts=space_counts,
+            landlord.user_id, cursor=cursor, limit=limit, archived=archived, space_counts=space_counts, search=query,
         )
     response.headers.update(_PRIVATE_HEADERS)
     return result
@@ -232,6 +243,48 @@ def create_property(
     else:
         response.status_code = 200
     return result
+
+
+@router.get("/properties/{property_id}/cover-photo", response_class=Response)
+def get_property_cover(property_id: ResourceId, landlord: Landlord, service: Service) -> Response:
+    with _inventory_errors():
+        cover = service.get_property_cover(landlord.user_id, property_id)
+        return Response(cover.content, media_type=cover.content_type,
+                        headers={**_PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/properties/{property_id}/cover-photo", status_code=204, response_class=Response)
+def put_property_cover(
+    property_id: ResourceId, landlord: Landlord, service: Service, photo: Annotated[UploadFile, File()],
+) -> Response:
+    max_bytes = 2 * 1024 * 1024
+    with photo.file:
+        content = photo.file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(413, "Choose an image of 2 MB or less.", headers=_PRIVATE_HEADERS)
+    if not photo.content_type or not photo_content_matches_type(photo.content_type, content):
+        raise HTTPException(415, "Choose a JPEG, PNG, or WebP image.", headers=_PRIVATE_HEADERS)
+    with _inventory_errors():
+        service.save_property_cover(landlord.user_id, property_id, photo.content_type, content)
+    return Response(status_code=204, headers=_PRIVATE_HEADERS)
+
+
+@router.delete("/properties/{property_id}/cover-photo", status_code=204, response_class=Response)
+def delete_property_cover(property_id: ResourceId, landlord: Landlord, service: Service) -> Response:
+    with _inventory_errors():
+        service.delete_property_cover(landlord.user_id, property_id)
+    return Response(status_code=204, headers=_PRIVATE_HEADERS)
+
+
+@router.patch("/properties/{property_id}/room-defaults", response_model=list[RentableSpaceResponse])
+def update_property_room_defaults(
+    property_id: ResourceId, response: Response, landlord: Landlord, service: Service,
+    changes: PropertyRoomDefaultsUpdate,
+) -> list[RentableSpaceResponse]:
+    with _inventory_errors():
+        rooms = service.update_property_room_defaults(landlord.user_id, property_id, changes)
+    response.headers.update(_PRIVATE_HEADERS)
+    return rooms
 
 
 @router.get("/properties/{property_id}", response_model=PropertyResponse, name="get_inventory_property")
@@ -260,15 +313,16 @@ def list_spaces(
     response: Response, landlord: Landlord, service: Service, db: Annotated[Session, Depends(get_db)],
     property_id: PropertyFilter = None, provisional: bool | None = None,
     archived: bool | None = None, cursor: Cursor = None, limit: Limit = 50,
-    vacancy_preparation: bool = False,
+    vacancy_preparation: bool = False, management_status: bool = False,
 ) -> RentableSpacePage:
     with _inventory_errors():
-        now = datetime.now(BUSINESS_ZONE) if vacancy_preparation else None
+        now = datetime.now(BUSINESS_ZONE) if vacancy_preparation or management_status else None
         result = service.list_spaces(
             landlord.user_id, property_id=property_id, provisional=provisional,
             archived=archived, cursor=cursor, limit=limit, as_of_date=now.date() if now else None,
+            management_now=now if management_status else None,
         )
-        if now is not None:
+        if vacancy_preparation:
             facts = VacancyBatchService(db).preview(
                 landlord.user_id, [room.rentable_space_id for room in result.items], now=now,
             )

@@ -1,6 +1,6 @@
 """Authenticated, purpose-specific and short-lived owner preview tokens."""
 
-from datetime import datetime
+from datetime import date, datetime, timezone
 from hashlib import sha256
 import hmac
 import json
@@ -15,6 +15,12 @@ BUSINESS_ZONE = ZoneInfo("Africa/Johannesburg")
 TOKEN_LIFETIME = 30 * 60
 _PURPOSE = "room-rental:vacancy-preparation:v1"
 _VERSION = 1
+
+
+def business_date(now: datetime) -> date:
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(BUSINESS_ZONE).date()
 
 
 def snapshot_bytes(values) -> bytes:

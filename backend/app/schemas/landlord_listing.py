@@ -86,6 +86,7 @@ class ListingCreateRequest(BaseModel):
 
 class LandlordListingCreateRequest(ListingCreateRequest):
     rentable_space_id: InventoryId | None = None
+    rentable_space_version: InventoryId | None = None
 
 
 class ListingUpdateRequest(BaseModel):

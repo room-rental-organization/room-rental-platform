@@ -8,7 +8,6 @@ import {
   getAdminUserPermissionHistory,
   getAdminUserPermissions,
   getAdminUsers,
-  getMyAdminPermissions,
   grantLandlordRole,
   restrictAccount,
   restoreAccount,
@@ -19,6 +18,7 @@ import {
   type AdminUserRecord,
   type UserProfile,
 } from "../api";
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
 import "./AdminUsersPage.css";
 
 type AdminUsersPageProps = {
@@ -47,11 +47,10 @@ function formatDate(value: string): string {
 export default function AdminUsersPage({
   accessToken,
   profile,
-  onBackToDashboard,
-  onSignOut,
 }: AdminUsersPageProps) {
+  const { permissions, confirmAction } = useAdminWorkspace();
+  const [retryVersion, setRetryVersion] = useState(0);
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
-  const [permissions, setPermissions] = useState<AdminPermission[]>([]);
   const [query, setQuery] = useState("");
   const [role, setRole] = useState("");
   const [restrictionFilter, setRestrictionFilter] = useState<
@@ -101,8 +100,7 @@ export default function AdminUsersPage({
     let active = true;
     setIsLoading(true);
     setErrorMessage(null);
-    void Promise.all([
-      getAdminUsers(accessToken, {
+    void getAdminUsers(accessToken, {
         query: appliedFilters.query || undefined,
         role:
           appliedFilters.role === ""
@@ -113,13 +111,10 @@ export default function AdminUsersPage({
             ? undefined
             : appliedFilters.restriction === "restricted",
         limit: 100,
-      }),
-      getMyAdminPermissions(accessToken),
-    ])
-      .then(([nextUsers, nextPermissions]) => {
+      })
+      .then((nextUsers) => {
         if (active) {
           setUsers(nextUsers);
-          setPermissions(nextPermissions);
         }
       })
       .catch((error: unknown) => {
@@ -131,7 +126,7 @@ export default function AdminUsersPage({
     return () => {
       active = false;
     };
-  }, [accessToken, appliedFilters, profile.user_id]);
+  }, [accessToken, appliedFilters, retryVersion]);
 
   async function reloadUsers(): Promise<void> {
     setUsers(
@@ -204,7 +199,7 @@ export default function AdminUsersPage({
     }
     const verb = action === "restrict" ? "restrict" : "restore";
     if (
-      !window.confirm(
+      !await confirmAction(
         `Confirm ${verb} access for ${user.full_name} (account #${user.user_id})?`,
       )
     ) {
@@ -244,7 +239,7 @@ export default function AdminUsersPage({
       return;
     }
     if (
-      !window.confirm(
+      !await confirmAction(
         `Grant the landlord role to ${user.full_name} (account #${user.user_id})?`,
       )
     ) {
@@ -295,7 +290,7 @@ export default function AdminUsersPage({
       return;
     }
     if (
-      !window.confirm(
+      !await confirmAction(
         `${action === "grant" ? "Grant" : "Revoke"} ${permission} for ${user.full_name}?`,
       )
     ) {
@@ -343,14 +338,6 @@ export default function AdminUsersPage({
             <p className="eyebrow">ADMIN WORKSPACE · ACCOUNT MANAGEMENT</p>
             <h1 id="admin-users-heading">Users and accounts</h1>
             <p>Search account records without exposing contact details.</p>
-          </div>
-          <div className="admin-accounts-actions">
-            <button className="secondary-button" onClick={onBackToDashboard} type="button">
-              Operations home
-            </button>
-            <button className="secondary-button" onClick={onSignOut} type="button">
-              Sign out
-            </button>
           </div>
         </header>
 
@@ -410,9 +397,9 @@ export default function AdminUsersPage({
         </form>
 
         {errorMessage !== null && (
-          <p className="message message-error" role="alert">
-            {errorMessage}
-          </p>
+          <div className="message message-error" role="alert"><p>{errorMessage}</p>
+            <button type="button" className="secondary-button" onClick={() => setRetryVersion((version) => version + 1)}>Reload accounts</button>
+          </div>
         )}
         {notice !== null && (
           <p className="message message-success" role="status">
@@ -420,7 +407,7 @@ export default function AdminUsersPage({
           </p>
         )}
         {isLoading && <p role="status">Loading accounts...</p>}
-        {!isLoading && users.length === 0 && <p>No accounts match these filters.</p>}
+        {!isLoading && errorMessage === null && users.length === 0 && <p>No accounts match these filters.</p>}
 
         <ol className="admin-account-list">
           {users.map((user) => {
@@ -434,7 +421,7 @@ export default function AdminUsersPage({
                     <h2>{user.full_name}</h2>
                     <p>
                       Account #{user.user_id} · {user.roles.join(", ")} ·{" "}
-                      {user.is_suspended ? "Restricted" : "Active"} · joined{" "}
+                      Joined{" "}
                       {formatDate(user.created_at)}
                     </p>
                   </div>
@@ -443,20 +430,23 @@ export default function AdminUsersPage({
                   </span>
                 </header>
 
-                <label>
+                <details className="admin-context">
+                  <summary>Review account</summary>
+                  <div className="admin-context-inner">
+                {(canRestrict || canGrantRoles || canManagePermissions) && <label>
                   Administrative reason
                   <textarea
                     maxLength={1000}
                     onChange={(event) =>
                       setReasons((current) => ({
                         ...current,
-                        [user.user_id]: event.currentTarget.value,
+                        [user.user_id]: event.target.value,
                       }))
                     }
                     rows={2}
                     value={reason}
                   />
-                </label>
+                </label>}
 
                 <div className="admin-account-actions">
                   {canRestrict &&
@@ -525,7 +515,7 @@ export default function AdminUsersPage({
                 {expandedHistory.includes(user.user_id) && (
                   <section aria-label={`History for account ${user.user_id}`}>
                     <h3>Account restriction history</h3>
-                    {(accountHistory[user.user_id] ?? []).length === 0 ? (
+                    {accountHistory[user.user_id] === undefined ? <p role="status">Loading account history…</p> : accountHistory[user.user_id].length === 0 ? (
                       <p>No restriction actions recorded.</p>
                     ) : (
                       <ol>
@@ -538,7 +528,7 @@ export default function AdminUsersPage({
                       </ol>
                     )}
                     <h3>Role assignment history</h3>
-                    {(roleHistory[user.user_id] ?? []).length === 0 ? (
+                    {roleHistory[user.user_id] === undefined ? <p role="status">Loading role history…</p> : roleHistory[user.user_id].length === 0 ? (
                       <p>No administrator role assignment actions recorded.</p>
                     ) : (
                       <ol>
@@ -572,7 +562,7 @@ export default function AdminUsersPage({
                         onChange={(event) =>
                           setSelectedPermission((current) => ({
                             ...current,
-                            [user.user_id]: event.currentTarget.value as
+                            [user.user_id]: event.target.value as
                               | AdminPermission
                               | "",
                           }))
@@ -626,6 +616,8 @@ export default function AdminUsersPage({
                     )}
                   </section>
                 )}
+                  </div>
+                </details>
               </li>
             );
           })}

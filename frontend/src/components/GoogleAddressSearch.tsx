@@ -21,6 +21,8 @@ type GoogleAddressSearchProps = {
   includeAddressComponents?: boolean;
 };
 
+const propertyAddressTypes = ["street_address", "premise", "subpremise"];
+
 function getErrorMessage(error: unknown): string {
   return error instanceof Error
     ? error.message
@@ -64,13 +66,15 @@ export default function GoogleAddressSearch({
             south: -35.1,
             west: 16.4,
           },
-          placeholder: "Search an address or area",
+          placeholder: includeAddressComponents ? "Search for the property street address" : "Search an address or area",
+          ...(includeAddressComponents && { includedPrimaryTypes: propertyAddressTypes }),
           requestedRegion: "za",
           maxlength: 200,
         });
-        autocomplete.description =
-          "Type an address or area and select a Google Maps suggestion.";
-        autocomplete.value = value;
+        autocomplete.description = includeAddressComponents
+          ? "Type the street address you already know and choose its match."
+          : "Type an address or area and select a Google Maps suggestion.";
+        autocomplete.value = valueRef.current;
         autocomplete.className = "google-address-autocomplete";
         autocomplete.addEventListener("input", () => {
           onChangeRef.current(autocomplete?.value ?? "");
@@ -108,7 +112,7 @@ export default function GoogleAddressSearch({
       try {
         const place = event.placePrediction.toPlace();
         await place.fetchFields({
-          fields: ["id", "formattedAddress", "location", ...(includeAddressComponents ? ["addressComponents"] : [])],
+          fields: ["id", "formattedAddress", "location", ...(includeAddressComponents ? ["addressComponents", "types"] : [])],
         });
         const location = place.location?.toJSON();
         if (
@@ -121,11 +125,15 @@ export default function GoogleAddressSearch({
         }
 
         if (!active || selection !== selectionRevision) return;
+        if (includeAddressComponents && !place.types?.some((type) => propertyAddressTypes.includes(type))) {
+          throw new Error("Select a street address or enter the property address manually.");
+        }
         const address = place.formattedAddress?.trim() || (includeAddressComponents ? "" : valueRef.current.trim());
         if (!address) {
           throw new Error("Enter an address before selecting a Google result.");
         }
         const component = (...types: string[]) => types.map((type) => place.addressComponents?.find((item) => item.types.includes(type))?.longText?.trim()).find(Boolean) ?? null;
+        setErrorMessage(null);
         onChangeRef.current(address);
         onResultSelectedRef.current({
           placeId: place.id,
@@ -149,7 +157,7 @@ export default function GoogleAddressSearch({
       active = false;
       autocomplete?.remove();
     };
-  }, []);
+  }, [includeAddressComponents]);
 
   useEffect(() => {
     const autocomplete = containerRef.current?.firstElementChild;

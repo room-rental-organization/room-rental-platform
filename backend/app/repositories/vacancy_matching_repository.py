@@ -17,6 +17,9 @@ from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.config import get_settings
+from app.repositories.listing_repository import ListingRepository
+from app.services.rental_state_token import BUSINESS_ZONE, business_date
 from app.core.vacancy_matching_rules import (
     ACCOMMODATION_TYPE_POINTS,
     BUDGET_POINTS,
@@ -244,7 +247,7 @@ class VacancyMatchingRepository:
                 or_(Vacancy.expires_at.is_(None), Vacancy.expires_at > now),
                 Listing.status == "active", Listing.availability_status == "available",
                 self._latest_moderation_decision_subquery() == "approved",
-                *self._eligibility_filters(Vacancy, Listing, consent_version=consent_version, today=now.date()),
+                *self._eligibility_filters(Vacancy, Listing, consent_version=consent_version, today=business_date(now)),
             )
         )
         return self._db.scalar(statement) is not None
@@ -292,7 +295,17 @@ class VacancyMatchingRepository:
                 TenantRentalProfile.expected_move_in_date <= vacancy.availability_date + timedelta(days=MOVE_IN_WINDOW_DAYS),
             )
         )
+        publication = ()
+        if get_settings().strict_publication_enabled:
+            now = datetime.now(BUSINESS_ZONE)
+            if vacancy is Vacancy:
+                publication = (ListingRepository.strict_inventory_visible(Vacancy.availability_date, now),)
+            elif not ListingRepository(self._db).strict_publication_allows_opening(
+                listing.listing_id, vacancy.availability_date, now,
+            ):
+                return (literal(False),)
         return (
+            *publication,
             TenantRentalProfile.tenant_id != listing.landlord_id,
             self._inventory_is_available(listing),
             TenantRentalProfile.participation_status == "active",

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    JSON,
     LargeBinary,
     PrimaryKeyConstraint,
     String,
@@ -82,6 +83,8 @@ class Property(Base):
         ),
     )
     private_address: Mapped[str | None] = mapped_column(String(255))
+    location: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    facility_ids: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     archived_by_user_id: Mapped[int | None] = mapped_column(
         BigInteger,
@@ -102,10 +105,28 @@ class Property(Base):
     __mapper_args__ = {"version_id_col": row_version}
 
 
+class PropertyCoverPhoto(Base):
+    __tablename__ = "property_cover_photos"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["property_id", "landlord_id"], ["properties.property_id", "properties.landlord_id"],
+            name="property_cover_photos_owner_fkey", ondelete="RESTRICT",
+        ),
+        CheckConstraint("content_type IN ('image/jpeg', 'image/png', 'image/webp')", name="property_cover_photos_type_check"),
+        CheckConstraint("length(content) BETWEEN 1 AND 2097152", name="property_cover_photos_size_check"),
+    )
+
+    property_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    landlord_id: Mapped[int] = mapped_column(BigInteger)
+    content_type: Mapped[str] = mapped_column(String(16))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class RentableSpace(Base):
     __tablename__ = "rentable_spaces"
     __table_args__ = (
         PrimaryKeyConstraint("rentable_space_id", name="rentable_spaces_pkey"),
+        CheckConstraint("publication_policy IN ('legacy', 'confirmed_opening')", name="rentable_spaces_publication_policy_check"),
         CheckConstraint(
             "length(name) BETWEEN 1 AND 150",
             name="rentable_spaces_name_check",
@@ -211,6 +232,8 @@ class RentableSpace(Base):
     space_key: Mapped[str | None] = mapped_column(String(64))
     kind: Mapped[str] = mapped_column(String(32), server_default="unit")
     origin: Mapped[str] = mapped_column(String(24))
+    advertisement_defaults: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    publication_policy: Mapped[str] = mapped_column(String(24), server_default="legacy")
     membership_confirmed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
     )

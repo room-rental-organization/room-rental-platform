@@ -947,28 +947,6 @@ export interface VacancyCompletion {
   unlinked_enquiry_count: number;
 }
 
-export interface ListingEnquiryCount {
-  listing_id: number;
-  enquiry_count: number;
-}
-
-export interface MonthlyEnquiryCount {
-  month: string;
-  enquiry_count: number;
-}
-
-export interface LandlordBusinessDashboard {
-  total_listings: number;
-  available_rooms: number;
-  occupied_rooms: number;
-  reserved_rooms: number;
-  total_enquiries: number;
-  new_enquiries: number;
-  active_conversations: number;
-  listing_performance: ListingEnquiryCount[];
-  monthly_enquiries: MonthlyEnquiryCount[];
-}
-
 export type LandlordAnalyticsGrain = "daily" | "weekly" | "monthly";
 
 export interface LandlordPerformanceAnalyticsFilters {
@@ -1046,6 +1024,11 @@ export interface Conversation {
   conversation_id: number;
   contact_request_id: number;
   created_at: string;
+  counterpart_name?: string | null;
+  accommodation_title?: string | null;
+  latest_preview?: string | null;
+  latest_activity_at?: string;
+  unread?: boolean;
 }
 
 export type AssistantRole = "tenant" | "landlord";
@@ -1273,16 +1256,6 @@ export interface NotificationUnreadCount {
 export interface NotificationMarkAllReadResult {
   updated_count: number;
   read_at: string;
-}
-
-export type RentalInterestNotification = Notification;
-
-export interface VacancyMatchNotificationPreferences {
-  in_app_enabled: boolean;
-  in_app_consented_at: string | null;
-  whatsapp_enabled: boolean;
-  whatsapp_consented_at: string | null;
-  whatsapp_available: boolean;
 }
 
 export type NotificationPreferenceCategory =
@@ -1731,19 +1704,6 @@ export function getReceivedContactRequests(
   );
 }
 
-export function getLandlordBusinessDashboard(
-  accessToken: string,
-): Promise<LandlordBusinessDashboard> {
-  return requestJson<LandlordBusinessDashboard>(
-    "/api/v1/users/me/business-dashboard",
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    },
-  );
-}
-
 export function getLandlordPerformanceAnalytics(
   accessToken: string,
   filters: LandlordPerformanceAnalyticsFilters,
@@ -1954,6 +1914,25 @@ export function getMyConversations(
       Authorization: `Bearer ${accessToken}`,
     },
   });
+}
+
+export async function getConversationSummaries(
+  accessToken: string, options: { before?: number; conversationId?: number; signal?: AbortSignal } = {},
+): Promise<{ items: Conversation[]; next_cursor: number | null }> {
+  const query = new URLSearchParams();
+  if (options.before !== undefined) query.set("before", String(options.before));
+  if (options.conversationId !== undefined) query.set("conversation_id", String(options.conversationId));
+  try {
+    const page = await requestJson<{ items: Conversation[]; next_cursor: number | null }>(
+      "/api/v1/users/me/conversation-summaries?" + query,
+      { signal: options.signal, headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (Array.isArray(page.items)) return page;
+  } catch (error) {
+    if (!(error instanceof ApiError) || ![404, 405].includes(error.statusCode)) throw error;
+  }
+  if (options.before !== undefined || options.conversationId !== undefined) return { items: [], next_cursor: null };
+  return { items: await getMyConversations(accessToken), next_cursor: null };
 }
 
 export function getConversationMessages(
@@ -2221,8 +2200,12 @@ export function getMySavedListings(accessToken: string, signal?: AbortSignal): P
   });
 }
 
-export function getPublicInterestOpportunities(signal?: AbortSignal): Promise<InterestOpportunity[]> {
-  return requestJson<InterestOpportunity[]>("/api/v1/interest-opportunities", { signal });
+export type PublicInterestOpportunity = Omit<InterestOpportunity,
+  "available_units" | "max_active_registrations" | "active_registration_count" | "waitlist_count"
+> & { public_action?: "register_interest" | null };
+
+export function getPublicInterestOpportunities(signal?: AbortSignal): Promise<PublicInterestOpportunity[]> {
+  return requestJson<PublicInterestOpportunity[]>("/api/v1/interest-opportunities", { signal });
 }
 
 export function getMyInterestOpportunities(
@@ -2353,25 +2336,6 @@ export function updateRentalInterestStatus(
   );
 }
 
-export function getMyRentalInterestNotifications(
-  accessToken: string,
-): Promise<RentalInterestNotification[]> {
-  return requestJson<RentalInterestNotification[]>(
-    "/api/v1/users/me/rental-interest-notifications",
-    {
-      headers: { Authorization: "Bearer " + accessToken },
-    },
-  );
-}
-
-export function getMyNotifications(
-  accessToken: string,
-): Promise<Notification[]> {
-  return requestJson<Notification[]>("/api/v1/users/me/notifications", {
-    headers: { Authorization: "Bearer " + accessToken },
-  });
-}
-
 export function getMyNotificationHistory(
   accessToken: string,
   limit = 20,
@@ -2421,48 +2385,6 @@ export function markAllNotificationsRead(
     {
       method: "PATCH",
       headers: { Authorization: "Bearer " + accessToken },
-    },
-  );
-}
-
-export function markRentalInterestNotificationRead(
-  accessToken: string,
-  notificationId: number,
-): Promise<RentalInterestNotification> {
-  return requestJson<RentalInterestNotification>(
-    `/api/v1/users/me/rental-interest-notifications/${notificationId}/read`,
-    {
-      method: "PATCH",
-      headers: { Authorization: "Bearer " + accessToken },
-    },
-  );
-}
-
-export function getVacancyMatchNotificationPreferences(
-  accessToken: string,
-): Promise<VacancyMatchNotificationPreferences> {
-  return requestJson<VacancyMatchNotificationPreferences>(
-    "/api/v1/users/me/notification-preferences/vacancy-match",
-    {
-      headers: { Authorization: "Bearer " + accessToken },
-    },
-  );
-}
-
-export function updateVacancyMatchPreference(
-  accessToken: string,
-  channel: "in-app" | "whatsapp",
-  enabled: boolean,
-): Promise<VacancyMatchNotificationPreferences> {
-  return requestJson<VacancyMatchNotificationPreferences>(
-    `/api/v1/users/me/notification-preferences/vacancy-match/${channel}`,
-    {
-      method: "PUT",
-      headers: { Authorization: "Bearer " + accessToken },
-      body: JSON.stringify({
-        enabled,
-        consent_accepted: enabled,
-      }),
     },
   );
 }
@@ -2637,11 +2559,33 @@ export function getAmenities(signal?: AbortSignal): Promise<Amenity[]> {
   return requestJson<Amenity[]>("/api/v1/amenities", { signal });
 }
 
+export type PropertyLocation = {
+  source: "manual" | "owner_coordinates" | "google_street_selection";
+  google_place_id?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  suburb?: string | null;
+  city?: string | null;
+  postal_code?: string | null;
+};
+
+export type RoomAdvertisementDefaults = {
+  room_type?: ListingCreateRequest["room_type"] | null;
+  monthly_rent?: string | null;
+  deposit_amount?: string | null;
+  description?: string | null;
+  amenity_ids?: number[] | null;
+  pricing_basis?: "whole_room_month";
+};
+
 export type InventoryProperty = {
+  location?: PropertyLocation | null;
+  facility_ids?: number[] | null;
   space_counts?: {
     active_managed_spaces: number;
     spaces_with_open_vacancies: number;
     spaces_with_current_occupancies: number;
+    spaces_without_recorded_rental_status?: number;
   };
   property_id: number;
   name: string;
@@ -2654,6 +2598,7 @@ export type InventoryProperty = {
 };
 
 export type InventoryRoom = {
+  advertisement_defaults?: RoomAdvertisementDefaults | null;
   rentable_space_id: number;
   property_id: number | null;
   name: string;
@@ -2680,6 +2625,8 @@ export type RoomRentalState = {
   } | null;
   current_occupancy: boolean | null;
   future_occupancy: boolean | null;
+  confirmed_vacant?: boolean | null;
+  publicly_advertised?: boolean | null;
   reconciliation_required: boolean;
   reconciliation_reasons: Array<
     "provisional_membership" | "property_unavailable" | "active_room_under_archived_property"
@@ -2746,6 +2693,7 @@ export type InventorySummary = {
   spaces_with_upcoming_vacancies: number;
   spaces_with_paused_vacancies: number;
   spaces_with_current_occupancies: number;
+  spaces_without_recorded_rental_status?: number;
   spaces_without_active_vacancy: number;
   spaces_requiring_reconciliation: number;
 };
@@ -2758,7 +2706,7 @@ export type InventoryPortfolioSummary = InventorySummary & {
 
 type InventoryPage<T> = { items: T[]; next_cursor: number | null };
 type InventoryPageOptions = { limit: number; cursor: number | null; archived?: boolean };
-type InventoryRoomOptions = InventoryPageOptions & { propertyId?: number; provisional?: boolean; vacancyPreparation?: boolean };
+type InventoryRoomOptions = InventoryPageOptions & { propertyId?: number; provisional?: boolean; vacancyPreparation?: boolean; managementStatus?: boolean };
 
 function inventoryRead(accessToken: string, signal?: AbortSignal): RequestInit {
   return {
@@ -2794,11 +2742,12 @@ export function getMyInventorySummary(
 
 export function getMyProperties(
   accessToken: string,
-  { spaceCounts, ...options }: InventoryPageOptions & { spaceCounts?: boolean },
+  { spaceCounts, search, ...options }: InventoryPageOptions & { spaceCounts?: boolean; search?: string },
   signal?: AbortSignal,
 ): Promise<InventoryPage<InventoryProperty>> {
   const query = inventoryPageQuery(options);
   if (spaceCounts) query.set("space_counts", "true");
+  if (search?.trim()) query.set("query", search.trim());
   return requestJson<InventoryPage<InventoryProperty>>(
     `/api/v1/users/me/properties?${query}`,
     inventoryRead(accessToken, signal),
@@ -2806,9 +2755,14 @@ export function getMyProperties(
 }
 
 export type InventorySnapshot<T> = { data: T; etag: string | null };
-export type PropertyFields = Pick<InventoryProperty, "name" | "area_id" | "private_address">;
+export type PropertyFields = Pick<InventoryProperty, "name" | "area_id" | "private_address" | "location" | "facility_ids">;
 type InventoryCreateProperty = PropertyFields & { client_request_id: string };
-export type InventoryRoomDeclaration = { name: string; space_key: string; client_request_id: string };
+export type InventoryRoomDeclaration = {
+  name: string;
+  space_key: string;
+  client_request_id: string;
+  advertisement_defaults?: RoomAdvertisementDefaults;
+};
 type InventoryCreateRoom = InventoryRoomDeclaration & { confirmed: true };
 
 export type InventoryBulkRegistrationRequest = { confirmed: true; rooms: InventoryRoomDeclaration[] };
@@ -2896,6 +2850,24 @@ export async function createMyProperty(accessToken: string, payload: InventoryCr
   return inventoryResource<InventoryProperty>(inventoryPropertiesPath, inventoryWrite(accessToken, "POST", payload));
 }
 
+export function changeMyPropertyLifecycle(
+  accessToken: string, snapshot: InventorySnapshot<InventoryProperty>, action: "archive" | "restore",
+) {
+  return inventoryResource<InventoryProperty>(
+    inventoryPropertiesPath + "/" + snapshot.data.property_id + "/" + action,
+    inventoryWrite(accessToken, "POST", { confirmed: true }, snapshot),
+  );
+}
+
+export function changeMyRoomLifecycle(
+  accessToken: string, snapshot: InventorySnapshot<InventoryRoom>, action: "archive" | "restore",
+) {
+  return inventoryResource<InventoryRoom>(
+    inventorySpacesPath + "/" + snapshot.data.rentable_space_id + "/" + action,
+    inventoryWrite(accessToken, "POST", { confirmed: true }, snapshot),
+  );
+}
+
 export async function updateMyProperty(
   accessToken: string, snapshot: InventorySnapshot<InventoryProperty>, payload: Partial<PropertyFields>,
 ) {
@@ -2950,15 +2922,51 @@ export async function confirmMyInventoryRoom(
   );
 }
 
+export async function getMyPropertyCover(accessToken: string, propertyId: number, signal?: AbortSignal): Promise<Blob | null> {
+  const response = await fetch(buildApiUrl(`/api/v1/users/me/properties/${propertyId}/cover-photo`), {
+    headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal,
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new ApiError("The cover photo could not be loaded.", response.status);
+  if (!response.headers.get("content-type")?.startsWith("image/")) return null;
+  return response.blob();
+}
+
+export function uploadMyPropertyCover(accessToken: string, propertyId: number, photo: File, signal?: AbortSignal) {
+  const body = new FormData();
+  body.append("photo", photo);
+  return requestJson<void>(`/api/v1/users/me/properties/${propertyId}/cover-photo`, {
+    method: "PUT", headers: { Authorization: `Bearer ${accessToken}` }, body, signal,
+  });
+}
+
+export function deleteMyPropertyCover(accessToken: string, propertyId: number, signal?: AbortSignal) {
+  return requestJson<void>(`/api/v1/users/me/properties/${propertyId}/cover-photo`, {
+    method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` }, signal,
+  });
+}
+
+export function updateMyPropertyRoomDefaults(
+  accessToken: string, propertyId: number,
+  rooms: Pick<InventoryRoom, "rentable_space_id" | "row_version">[],
+  defaults: RoomAdvertisementDefaults, signal?: AbortSignal,
+) {
+  return requestJson<InventoryRoom[]>(`/api/v1/users/me/properties/${propertyId}/room-defaults`, {
+    method: "PATCH", headers: { Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ rooms, defaults }), signal,
+  });
+}
+
 export function getMyInventoryRooms(
   accessToken: string,
-  { propertyId, provisional, vacancyPreparation, ...options }: InventoryRoomOptions,
+  { propertyId, provisional, vacancyPreparation, managementStatus, ...options }: InventoryRoomOptions,
   signal?: AbortSignal,
 ): Promise<InventoryPage<InventoryRoomRead>> {
   const query = inventoryPageQuery(options);
   if (propertyId !== undefined) query.set("property_id", String(propertyId));
   if (provisional !== undefined) query.set("provisional", String(provisional));
   if (vacancyPreparation) query.set("vacancy_preparation", "true");
+  if (managementStatus) query.set("management_status", "true");
   return requestJson<InventoryPage<InventoryRoomRead>>(
     `/api/v1/users/me/rentable-spaces?${query}`,
     inventoryRead(accessToken, signal),
@@ -3004,6 +3012,7 @@ export function createListing(
   payload: ListingCreateRequest,
   rentableSpaceId?: number,
   signal?: AbortSignal,
+  rentableSpaceVersion?: number,
 ): Promise<Listing> {
   return requestJson<Listing>("/api/v1/listings", {
     method: "POST",
@@ -3011,7 +3020,9 @@ export function createListing(
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify(rentableSpaceId === undefined ? payload : { ...payload, rentable_space_id: rentableSpaceId }),
+    body: JSON.stringify(rentableSpaceId === undefined ? payload : {
+      ...payload, rentable_space_id: rentableSpaceId, rentable_space_version: rentableSpaceVersion,
+    }),
   });
 }
 
@@ -3284,8 +3295,9 @@ export function uploadListingPhoto(
   });
 }
 
-export function getPendingListings(accessToken: string): Promise<Listing[]> {
+export function getPendingListings(accessToken: string, signal?: AbortSignal): Promise<Listing[]> {
   return requestJson<Listing[]>("/api/v1/admin/listings/pending", {
+    signal,
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -3294,8 +3306,10 @@ export function getPendingListings(accessToken: string): Promise<Listing[]> {
 
 export function getAdminOperationsOverview(
   accessToken: string,
+  signal?: AbortSignal,
 ): Promise<AdminOperationsOverview> {
   return requestJson<AdminOperationsOverview>("/api/v1/admin/overview", {
+    signal,
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 }
@@ -3364,9 +3378,11 @@ export function createSupportCase(
     subject: string;
     details: string;
   },
+  signal?: AbortSignal,
 ): Promise<SupportCaseRecord> {
   return requestJson<SupportCaseRecord>("/api/v1/support/cases", {
     method: "POST",
+    signal,
     headers: { Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify(request),
   });
@@ -3374,8 +3390,10 @@ export function createSupportCase(
 
 export function getMySupportCases(
   accessToken: string,
+  signal?: AbortSignal,
 ): Promise<SupportCaseRecord[]> {
   return requestJson<SupportCaseRecord[]>("/api/v1/support/cases", {
+    signal,
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 }
@@ -3573,8 +3591,10 @@ export function getAdminAuditEvents(
 
 export function getMyAdminPermissions(
   accessToken: string,
+  signal?: AbortSignal,
 ): Promise<AdminPermission[]> {
   return requestJson<AdminPermission[]>("/api/v1/admin/me/permissions", {
+    signal,
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 }
@@ -3637,16 +3657,18 @@ export function getAdminVacancyEvents(
   );
 }
 
-export function getPublishedListings(accessToken: string): Promise<Listing[]> {
+export function getPublishedListings(accessToken: string, signal?: AbortSignal): Promise<Listing[]> {
   return requestJson<Listing[]>("/api/v1/admin/listings/published", {
+    signal,
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
   });
 }
 
-export function getRemovedListings(accessToken: string): Promise<Listing[]> {
+export function getRemovedListings(accessToken: string, signal?: AbortSignal): Promise<Listing[]> {
   return requestJson<Listing[]>("/api/v1/admin/listings/removed", {
+    signal,
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },

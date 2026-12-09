@@ -353,27 +353,27 @@ async function run() {
     }
   }
   async function commonFields() {
-    await click(".draft-common summary", "Apply area");
-    await edit("#draft-common-area", "4", "HTMLSelectElement");
-    await edit('.draft-common input[maxlength="255"]', "Target Block, 28 Example Lane");
+    await click(".draft-common summary", "Apply one date");
     await edit('.draft-common input[type="date"]', "2027-01-15");
     await click(".draft-common button", "Apply to");
-    await has("Shared entries applied");
-    await click(".draft-common summary", "Apply area");
+    await has("Date applied");
+    await click(".draft-common summary", "Apply one date");
   }
   async function editTitle(id, value) {
     const button = lookup('[aria-controls="draft-editor-' + id + '"]');
     await evaluate(button + ".click()");
     await edit("#draft-room-" + id + "-title", value);
     const panel = lookup("#draft-editor-" + id);
-    assert.equal(await evaluate(panel + '.querySelector("input[maxlength=\'255\']").value'), "Target Block, 28 Example Lane");
+    assert.equal(await evaluate(panel + '.querySelector("input[maxlength=\'255\']")'), null);
   }
   async function review() { await click(wizard + " button", "Review advertisement drafts"); await has("Review and confirm"); }
   function confirm() { return evaluate(lookup(".draft-confirmation input") + ".click()"); }
   function submit() { return click(wizard + " button", "Create"); }
   async function openWizard() {
     await navigate(propertyPath);
-    await click(".inventory-management a", "Prepare Multiple Advertisements");
+    await click(".inventory-advanced-rooms > summary", "Advanced management");
+    await click(".inventory-management summary", "Advertisements");
+    await click(".inventory-management a", "Prepare multiple advertisements");
     await has("Select rooms");
   }
   async function defaultsManually() {
@@ -414,10 +414,11 @@ async function run() {
   await has("Customise rooms");
   await click(wizard + " button", "Review advertisement drafts");
   await has("Check the rooms with highlighted details");
-  assert.equal(await evaluate(lookup("#draft-room-103-address") + ".value"), "Parkview");
-  assert.equal(await evaluate(lookup("#draft-room-103-area_id") + ".value"), String(property.area_id));
+  await has("Public locality: Parkview");
+  assert.equal(await evaluate(lookup("#draft-room-103-address")), null);
+  assert.equal(await evaluate(lookup("#draft-room-103-area_id")), null);
   assert.ok(!(await evaluate("document.body.innerText")).includes(source.address));
-  assert.ok(!(await evaluate("document.body.innerText")).includes(property.private_address));
+  await has("Private property address: " + property.private_address);
   await commonFields();
 
   const ordered = [103, 101, 102, 104, 105, 106, 107, 110, 108, 109];
@@ -485,6 +486,7 @@ async function run() {
   assert.equal(sent.payload.targets[1].details.deposit_amount, "0");
   assert.deepEqual(sent.payload.targets[1].details.amenities, []);
   assert.equal(sent.payload.targets[2].details.monthly_rent, undefined);
+  assert.ok(sent.payload.targets.every(({ details }) => details.area_id === property.area_id && details.address === "Parkview"));
   assert.ok(!sent.raw.includes("source-only") && !sent.raw.includes("Owner-only") && !sent.raw.includes("source_listing_id"));
   mode = "create";
   await click(wizard + " button", "Retry exact batch");

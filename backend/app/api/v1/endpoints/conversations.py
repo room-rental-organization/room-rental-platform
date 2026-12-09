@@ -1,7 +1,7 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.conversation import (
     ConversationResponse,
+    ConversationSummaryPage,
     MessageCreateRequest,
     MessageResponse,
 )
@@ -59,6 +60,22 @@ def list_my_conversations(
         ConversationResponse.model_validate(conversation)
         for conversation in conversations
     ]
+
+
+@router.get("/users/me/conversation-summaries", response_model=ConversationSummaryPage)
+def list_my_conversation_summaries(
+    response: Response,
+    limit: int = Query(default=30, ge=1, le=50),
+    before: int | None = Query(default=None, gt=0),
+    conversation_id: int | None = Query(default=None, gt=0),
+    current_user: User = Depends(get_current_user),
+    service: ConversationService = Depends(get_conversation_service),
+) -> ConversationSummaryPage:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return service.summaries(current_user.user_id, limit, before, conversation_id)
+    except SQLAlchemyError:
+        raise HTTPException(503, "Conversations are temporarily unavailable.", headers={"Cache-Control": "private, no-store"}) from None
 
 
 @router.get(

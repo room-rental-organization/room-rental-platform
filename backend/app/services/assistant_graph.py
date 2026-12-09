@@ -427,7 +427,7 @@ def build_assistant_graph(
                 continue
             if (
                 criteria.available_by is not None
-                and listing.date_available > criteria.available_by
+                and (listing.effective_availability_date or listing.date_available) > criteria.available_by
             ):
                 continue
             matches.append(listing)

@@ -1,29 +1,29 @@
 ﻿import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getAmenities, getAreas, getMyInventoryRoom, getMyInventoryRooms, getMyProperty, type InventoryRoom } from "../api";
+import { getAmenities, getAreas, getMyInventoryRoom, getMyInventoryRooms, getMyProperty, type InventoryProperty, type InventoryRoom } from "../api";
 import AppLink from "../components/AppLink";
 import type { Amenity, Area } from "../types/listing";
 import { AdvertisementReadFeedback } from "./AdvertisementTargetPicker";
-import { AdvertisementAreaSelect, AdvertisementDefaultsEditor, advertisementValue, RoomAdvertisementEditor } from "./BulkAdvertisementControls";
+import { AdvertisementDefaultsEditor, advertisementValue, RoomAdvertisementEditor } from "./BulkAdvertisementControls";
 import { Pagination, usePageCursor } from "./InventoryPagination";
 import { isSupportedAdvertisementAmenity, readAdvertisementSources } from "./advertisementDuplication";
 import {
   addAdvertisementTarget, applyCommonRoomDetails, BULK_ADVERTISEMENT_ROOM_PAGE_SIZE, canSelectAdvertisementRoom,
-  emptyAdvertisementDefaults, MAX_BULK_ADVERTISEMENTS, prepareAdvertisementRequest, sharedAdvertisementFields,
-  validateAdvertisementFields, validateAdvertisementTarget,
+  emptyAdvertisementDefaults, MAX_BULK_ADVERTISEMENTS, prepareAdvertisementRequest, savedAdvertisementTerms, sharedAdvertisementFields,
+  validateAdvertisementTarget,
   type AdvertisementTarget, type PreparationIssue, type SharedAdvertisementFields,
 } from "./bulkAdvertisementFields";
 import { draftListingPath, listingManagementPath, propertyPath } from "./inventoryRoutes";
 import { registrationError } from "./inventoryRegistrationFields";
 import { useBulkAdvertisementSave } from "./useBulkAdvertisementSave";
 import { useInventoryQuery } from "./useInventoryQuery";
+import { findPropertyLocality, propertyAdvertisementLocation } from "./propertyLocality";
+import PropertyAdvertisementLocation from "./PropertyAdvertisementLocation";
 import "./InventoryBulkAdvertisements.css";
 
 type Props = {
   accessToken: string;
-  propertyId: number;
-  propertyName: string;
-  propertyAreaId?: number | null;
+  property: InventoryProperty;
   preparedRooms?: { room: InventoryRoom; terms: SharedAdvertisementFields }[];
   knownAmenities?: Amenity[];
   knownAreas?: Area[];
@@ -39,7 +39,8 @@ type RoomCheck =
 const steps = ["Select rooms", "Shared details", "Customise rooms", "Review and confirm"] as const;
 const sharedKeys = Object.keys(sharedAdvertisementFields) as (keyof typeof sharedAdvertisementFields)[];
 
-export default function InventoryBulkAdvertisements({ accessToken, propertyId, propertyName, propertyAreaId, preparedRooms, knownAmenities, knownAreas, onNavigate, onSignOut }: Props) {
+export default function InventoryBulkAdvertisements({ accessToken, property, preparedRooms, knownAmenities, knownAreas, onNavigate, onSignOut }: Props) {
+  const { property_id: propertyId, name: propertyName } = property;
   const [step, setStep] = useState(0);
   const [targets, setTargets] = useState<AdvertisementTarget[]>([]);
   const [defaults, setDefaults] = useState(emptyAdvertisementDefaults);
@@ -51,7 +52,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
   const [confirmed, setConfirmed] = useState(false);
   const [checks, setChecks] = useState<Record<number, RoomCheck>>({});
   const [checkPropertyArchived, setCheckPropertyArchived] = useState(false);
-  const [common, setCommon] = useState({ area_id: null as number | null, address: "", date_available: "" });
+  const [sharedDate, setSharedDate] = useState("");
   const [commonApplied, setCommonApplied] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const failurePanel = useRef<HTMLDivElement>(null);
@@ -89,7 +90,8 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
   const [areas, catalogue] = choices.result.status === "success" ? choices.result.data : [[], []];
   const amenities = catalogue.filter((amenity) => isSupportedAdvertisementAmenity(amenity.name));
   const areaIds = new Set(areas.map((area) => area.area_id));
-  const locality = areas.find((area) => area.area_id === propertyAreaId);
+  const locality = findPropertyLocality(areas, property);
+  const inheritedLocation = propertyAdvertisementLocation(property, locality);
   const issues = [...localIssues, ...(save.failure?.issues ?? [])];
   const hasRoomChecks = targets.some(({ room }) => checks[room.rentable_space_id]);
   const firstIssueRoom = targets.find(({ room }) => issues.some((issue) => issue.roomId === room.rentable_space_id));
@@ -128,21 +130,30 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
   }
 
   function selectRoom(room: InventoryRoom) {
+    if (!inheritedLocation) return;
     setTargets((current) => {
       const added = addAdvertisementTarget(current, room, propertyId);
       if (added === current) return current;
       const terms = preparedRooms?.find((entry) => entry.room.rentable_space_id === room.rentable_space_id)?.terms;
+      const saved = savedAdvertisementTerms(room, property.facility_ids, amenities);
+      const amenityNames = [...new Set([...(saved.amenities ?? []), ...(terms?.amenities ?? [])])];
+      const overrides: Partial<SharedAdvertisementFields> = {
+        ...(terms?.description && { description: terms.description }),
+        ...(terms?.room_type && { room_type: terms.room_type }),
+        ...(terms?.monthly_rent && { monthly_rent: terms.monthly_rent }),
+        ...(terms?.deposit_amount && { deposit_amount: terms.deposit_amount }),
+        ...saved,
+        ...(amenityNames.length && { amenities: amenityNames }),
+      };
       const target = added[added.length - 1];
-      return [...current, { ...target, details: { ...target.details, title: room.name }, overrides: terms ?? {} }];
+      const { area_id, address, map } = inheritedLocation;
+      return [...current, { ...target, details: { ...target.details, title: room.name, area_id, address }, map, overrides }];
     });
     changed();
   }
 
   function reviewSelection() {
-    if (locality) {
-      setTargets((current) => current.map((target) => target.details.area_id === null && !target.details.address
-        ? applyCommonRoomDetails(target, { area_id: locality.area_id, address: locality.name }) : target));
-    }
+    if (!inheritedLocation) return;
     if (preparedRooms && targets.length === 1) setOpenRoom(targets[0].room.rentable_space_id);
     openStep(preparedRooms ? 2 : 1);
   }
@@ -195,8 +206,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
 
   function continueTo(next: number) {
     if (save.locked) return;
-    const invalid = next === 2 ? validateAdvertisementFields(defaults)
-      : next === 3 ? targets.flatMap((target) => validateAdvertisementTarget(target, defaults, areaIds)) : [];
+    const invalid = next === 3 ? targets.flatMap((target) => validateAdvertisementTarget(target, defaults, areaIds)) : [];
     if (invalid.length) {
       setLocalIssues(invalid);
       setOpenRoom(invalid[0].roomId ?? null);
@@ -206,7 +216,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
   }
 
   function submit() {
-    if (!confirmed || save.locked || hasRoomChecks || checkPropertyArchived || targets.length === 0) return;
+    if (!confirmed || save.locked || hasRoomChecks || checkPropertyArchived || !inheritedLocation || targets.length === 0) return;
     const invalid = targets.flatMap((target) => validateAdvertisementTarget(target, defaults, areaIds));
     if (invalid.length) {
       setLocalIssues(invalid);
@@ -289,6 +299,9 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
         {preparedRooms && <p>Room registration is complete. Only selected rooms can receive drafts here.</p>}
         <h2 ref={heading} id="bulk-draft-heading" tabIndex={-1}>{steps[step]}</h2>
       </header>
+      <PropertyAdvertisementLocation property={property} area={locality} onNavigate={onNavigate} />
+      {property.area_id !== null && choices.result.status === "success" && !locality &&
+        <p role="status">The registered locality is not in the area catalogue. Edit the property location to continue.</p>}
       {save.busy && <p className="inventory-feedback" role="status">Creating the advertisement drafts together…</p>}
       {save.failure && (
         <div className="inventory-feedback inventory-feedback-error draft-save-feedback" ref={failurePanel} tabIndex={-1}>
@@ -327,7 +340,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
                         <li key={id}>
                           <label className="draft-checkbox">
                             <input type="checkbox" checked={selected}
-                              disabled={!selected && targets.length >= MAX_BULK_ADVERTISEMENTS}
+                              disabled={!selected && (!inheritedLocation || targets.length >= MAX_BULK_ADVERTISEMENTS)}
                               onChange={(event) => {
                                 if (!event.target.checked) removeTarget(id);
                                 else selectRoom(room);
@@ -345,7 +358,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
           )}
           <div className="inventory-form-actions">
             <AdvertisementReadFeedback {...choices} label="advertisement options" onSignOut={onSignOut} />
-            <button type="button" className="primary-button" disabled={!targets.length || choices.result.status !== "success"} onClick={reviewSelection}>
+            <button type="button" className="primary-button" disabled={!targets.length || !inheritedLocation} onClick={reviewSelection}>
               {preparedRooms ? "Review selected rooms" : "Continue to shared details"}
             </button>
           </div>
@@ -368,7 +381,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
 
       {step === 1 && (
         <>
-          <p>Enter the values these rooms share. You can override them for individual rooms in the next step.</p>
+          <p>Use shared details to fill gaps. Saved room defaults stay in place unless you change them in the next step.</p>
           <div className="draft-import landlord-form">
             <button className="secondary-button" type="button" aria-expanded={sourceEnabled} onClick={() => setSourceEnabled((enabled) => !enabled)}>
               {sourceEnabled ? "Hide source options" : "Use an owned advertisement"}
@@ -411,7 +424,6 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
               }} />
             </div>
           )}
-          {localIssues.length > 0 && <p className="draft-field-error" role="alert">Check the highlighted shared details.</p>}
           <div className="inventory-form-actions">
             <button type="button" className="secondary-button" onClick={() => openStep(0)}>Back to room selection</button>
             <button type="button" className="primary-button" disabled={choices.result.status !== "success"}
@@ -422,39 +434,22 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
 
       {step === 2 && (
         <>
-          <p>Confirm the title, rent, deposit and advertised date for each room. {locality ? `The suggested public location is ${locality.name}. ` : ""}The advertised date does not open a vacancy.</p>
+          <p>Review the saved room details and choose the advertised dates. Saving drafts does not open a vacancy.</p>
           <details className="draft-common">
-            <summary>Apply area, address or date to selected rooms</summary>
+            <summary>Apply one date to selected rooms</summary>
             <div className="landlord-form">
-              <p>Enter only the values you want to replace across all {targets.length} selected rooms. Each room stays editable.</p>
-              <AdvertisementAreaSelect areas={areas} id="draft-common-area" value={common.area_id} onChange={(area_id) => {
-                setCommon({ ...common, area_id });
-                setCommonApplied(false);
-              }} />
-              <label>Shared public-facing address
-                <input value={common.address} maxLength={255} onChange={(event) => {
-                  setCommon({ ...common, address: event.target.value });
-                  setCommonApplied(false);
-                }} />
-              </label>
               <label>Shared advertised date
-                <input type="date" value={common.date_available} onChange={(event) => {
-                  setCommon({ ...common, date_available: event.target.value });
+                <input type="date" value={sharedDate} onChange={(event) => {
+                  setSharedDate(event.target.value);
                   setCommonApplied(false);
                 }} />
               </label>
-              <button type="button" className="secondary-button"
-                disabled={!common.area_id && !common.address.trim() && !common.date_available} onClick={() => {
-                  const fields = {
-                    ...(common.area_id !== null && { area_id: common.area_id }),
-                    ...(common.address.trim() && { address: common.address.trim() }),
-                    ...(common.date_available && { date_available: common.date_available }),
-                  };
-                  setTargets((previous) => previous.map((target) => applyCommonRoomDetails(target, fields)));
-                  setCommonApplied(true);
-                  changed();
-                }}>Apply to {targets.length} selected rooms</button>
-              {commonApplied && <p role="status">Shared entries applied. Review them in each room.</p>}
+              <button type="button" className="secondary-button" disabled={!sharedDate} onClick={() => {
+                setTargets((previous) => previous.map((target) => applyCommonRoomDetails(target, { date_available: sharedDate })));
+                setCommonApplied(true);
+                changed();
+              }}>Apply to {targets.length} selected rooms</button>
+              {commonApplied && <p role="status">Date applied. You can still edit individual dates.</p>}
             </div>
           </details>
           {localIssues.length > 0 && <p className="draft-field-error" role="alert">Check the rooms with highlighted details.</p>}
@@ -473,8 +468,10 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
                 <p className="draft-context">{incomplete ? "Details required" : "Details entered"}</p>
                 {roomFeedback(target)}
                 <div id={"draft-editor-" + id} hidden={!opened}>
-                  {opened && <RoomAdvertisementEditor target={target} defaults={defaults} areas={areas} amenities={amenities}
-                    issues={issues.filter((issue) => issue.roomId === id)} onChange={updateTarget} />}
+                  {opened && <>
+                    <RoomAdvertisementEditor target={target} defaults={defaults} amenities={amenities}
+                      issues={issues.filter((issue) => issue.roomId === id)} onChange={updateTarget} />
+                  </>}
                 </div>
               </section>
             );
@@ -492,7 +489,7 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
           <p>Each room gets its own advertisement. All drafts are created together or none are created. Add photographs in Rooms after saving. Creating drafts does not publish them or open vacancies.</p>
           <div className="draft-review-list">
             {targets.map((target) => {
-              const { details, room, map } = target;
+              const { details, room } = target;
               const effective = { ...defaults, ...target.overrides };
               return (
                 <section className="draft-target-card draft-review" key={room.rentable_space_id}
@@ -509,8 +506,6 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
                   {roomFeedback(target)}
                   <dl className="draft-review-values">
                     <div><dt>Advertisement title</dt><dd>{details.title}</dd></div>
-                    <div><dt>Area or suburb</dt><dd>{areas.find((area) => area.area_id === details.area_id)?.name}</dd></div>
-                    <div><dt>Public-facing advertised address</dt><dd>{details.address}</dd></div>
                     <div><dt>Advertised availability date</dt><dd>{details.date_available}</dd></div>
                     {sharedKeys.map((key) => (
                       <div key={key} className={key === "description" ? "draft-wide" : undefined}>
@@ -518,8 +513,6 @@ export default function InventoryBulkAdvertisements({ accessToken, propertyId, p
                         <dd className="draft-multiline">{advertisementValue(effective, key)}</dd>
                       </div>
                     ))}
-                    <div><dt>Map location</dt><dd>{map === null ? "None" : "placeId" in map
-                      ? "Google Maps place selected" : map.latitude + ", " + map.longitude}</dd></div>
                   </dl>
                 </section>
               );

@@ -1,5 +1,0 @@
-Set-Location backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
-
-Set-Location frontend
-npm run dev -- --host 127.0.0.1

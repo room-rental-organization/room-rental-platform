@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 import {
@@ -15,11 +15,13 @@ import {
   type RentalInterestStatus,
 } from "../api";
 import type { Listing } from "../types/listing";
+import AppLink from "./AppLink";
 import "./RentalInterestPanels.css";
 
 type LandlordRentalInterestsPanelProps = {
   accessToken: string;
   listings: Listing[];
+  onNavigate: (path: string) => void;
 };
 
 type OpportunityFormState = {
@@ -157,6 +159,7 @@ function getFilters(form: FilterFormState): ReceivedRentalInterestFilters {
 export default function LandlordRentalInterestsPanel({
   accessToken,
   listings,
+  onNavigate,
 }: LandlordRentalInterestsPanelProps) {
   const [opportunities, setOpportunities] = useState<InterestOpportunity[]>([]);
   const [interests, setInterests] = useState<LandlordRentalInterest[]>([]);
@@ -178,6 +181,12 @@ export default function LandlordRentalInterestsPanel({
   );
   const [filters, setFilters] = useState<FilterFormState>(emptyFilters);
   const [statusFilter, setStatusFilter] = useState("all");
+  const [hasRegistrations, setHasRegistrations] = useState(false);
+  const [appliedFilters, setAppliedFilters] = useState<ReceivedRentalInterestFilters>({});
+  const availabilityHeading = useRef<HTMLHeadingElement>(null);
+  const filtersApplied = Object.keys(appliedFilters).length > 0 || statusFilter !== "all";
+  const hasPublishedWindow = opportunities.some((item) => item.availability_status !== "closed");
+  const showRegistrations = hasRegistrations || hasPublishedWindow || isLoadingInterests || interestError !== null;
   const [sortOrder, setSortOrder] = useState("priority");
 
   useEffect(() => {
@@ -214,6 +223,7 @@ export default function LandlordRentalInterestsPanel({
       .then((items) => {
         if (active) {
           setInterests(items);
+          setHasRegistrations(items.length > 0);
         }
       })
       .catch((error: unknown) => {
@@ -265,7 +275,10 @@ export default function LandlordRentalInterestsPanel({
     setIsLoadingInterests(true);
     setInterestError(null);
     try {
-      setInterests(await getReceivedRentalInterests(accessToken, selectedFilters));
+      const items = await getReceivedRentalInterests(accessToken, selectedFilters);
+      setInterests(items);
+      setAppliedFilters(selectedFilters);
+      if (Object.keys(selectedFilters).length === 0) setHasRegistrations(items.length > 0);
     } catch (error: unknown) {
       setInterestError(getErrorMessage(error));
     } finally {
@@ -415,347 +428,313 @@ export default function LandlordRentalInterestsPanel({
     setFilters((current) => ({ ...current, [key]: value }));
   }
 
-  return (
+  const availability = (
     <section
-      aria-labelledby="landlord-rental-interests-heading"
-      className="rental-interest-landlord-panel"
-      id="future-interest"
+      aria-labelledby="opportunity-management-heading"
+      className="rental-interest-subsection"
     >
-      <div className="rental-interest-section-heading">
+      <div className="rental-interest-subheading">
         <div>
-          <p className="landlord-section-eyebrow">FUTURE AVAILABILITY</p>
-          <h2 id="landlord-rental-interests-heading">
-            Registered tenant interest
-          </h2>
+          <h2 id="opportunity-management-heading" tabIndex={-1} ref={availabilityHeading}>Availability for future interest</h2>
+          {activeListings.length > 0 && <p>Set the dates tenants can register interest for. Registration is free and does not reserve a room. The room keeps its current availability and advertised rent.</p>}
         </div>
-        <span className="rental-interest-badge">
-          {isLoadingInterests ? "Loading…" : `${interests.length} interests`}
-        </span>
       </div>
-      <p className="rental-interest-notice">
-        Interest registrations are free and do not reserve a room. Updating an
-        interest status does not send a message or create a booking.
-      </p>
-
-      {actionError !== null && (
+      {opportunityError !== null && (
         <p className="message message-error" role="alert">
-          {actionError}
+          {opportunityError}
         </p>
       )}
-      {notice !== null && (
-        <p className="message message-success" role="status">
-          {notice}
+      {isLoadingOpportunities && (
+        <p className="rental-interest-inline-state" role="status">
+          Loading your opportunities…
         </p>
       )}
-
-      <section
-        aria-labelledby="opportunity-management-heading"
-        className="rental-interest-subsection"
-      >
-        <div className="rental-interest-subheading">
+      {!isLoadingOpportunities && opportunityError === null && activeListings.length === 0 && (
+        <div className="future-interest-empty">
           <div>
-            <h3 id="opportunity-management-heading">Availability windows</h3>
-            <p>
-              Only active, approved rooms can accept future interest.
-              Rooms keep their existing availability date and rent.
-            </p>
+            <h4>Get a room ready to accept interest</h4>
+            <p>You need an active, approved room advertisement before you can set future availability.</p>
           </div>
+          <AppLink href="/landlord/rooms" onNavigate={onNavigate} className="rental-interest-primary-button">Manage advertisements</AppLink>
         </div>
-        {opportunityError !== null && (
-          <p className="message message-error" role="alert">
-            {opportunityError}
-          </p>
-        )}
-        {isLoadingOpportunities && (
-          <p className="rental-interest-inline-state" role="status">
-            Loading your opportunities…
-          </p>
-        )}
-        {!isLoadingOpportunities && activeListings.length === 0 && (
-          <p className="rental-interest-empty-filter">
-            You do not have an active room yet. Once an approved room is
-            active, you can publish a future availability window here.
-          </p>
-        )}
-        {!isLoadingOpportunities && activeListings.length > 0 && (
-          <div className="rental-interest-opportunity-grid">
-            {activeListings.map((listing) => {
-              const opportunity = opportunities.find(
-                (item) => item.listing_id === listing.listing_id,
-              );
-              const isEditing = editingListingId === listing.listing_id;
-              return (
-                <article
-                  className="rental-interest-opportunity-card"
-                  key={listing.listing_id}
-                >
-                  <div className="rental-interest-card-heading">
-                    <div>
-                      <h4>{listing.title}</h4>
-                      <p>
-                        {listing.area_name ?? listing.address} ·{" "}
-                        {formatRent(listing.monthly_rent)}/month
-                      </p>
-                    </div>
-                    {opportunity !== undefined && (
-                      <span
-                        className={`rental-interest-status status-${opportunity.availability_status}`}
-                      >
-                        {opportunity.availability_status === "open"
-                          ? "Open"
-                          : opportunity.availability_status === "full"
-                            ? "Full"
-                            : "Closed"}
-                      </span>
-                    )}
+      )}
+      {!isLoadingOpportunities && opportunityError === null && activeListings.length > 0 && !hasPublishedWindow && (
+        <p>No future availability is open yet. Choose a room below and set its dates to start accepting interest.</p>
+      )}
+      {!isLoadingOpportunities && activeListings.length > 0 && (
+        <div className="rental-interest-opportunity-grid">
+          {activeListings.map((listing) => {
+            const opportunity = opportunities.find(
+              (item) => item.listing_id === listing.listing_id,
+            );
+            const isEditing = editingListingId === listing.listing_id;
+            return (
+              <article
+                className="rental-interest-opportunity-card"
+                key={listing.listing_id}
+              >
+                <div className="rental-interest-card-heading">
+                  <div>
+                    <h4>{listing.title}</h4>
+                    <p>
+                      {listing.area_name ?? listing.address} ·{" "}
+                      {formatRent(listing.monthly_rent)}/month
+                    </p>
                   </div>
                   {opportunity !== undefined && (
-                    <div className="rental-interest-opportunity-summary">
-                      <p>
-                        {opportunity.address} · {opportunity.area_name} ·{" "}
-                        {formatRent(opportunity.monthly_rent)}/month
-                      </p>
-                      <p>
-                        Expected availability:{" "}
-                        {formatDate(opportunity.available_from)}
-                        {opportunity.available_until !== null
-                          ? ` to ${formatDate(opportunity.available_until)}`
-                          : " onward"}
-                      </p>
-                      <p>
-                        {opportunity.active_registration_count} active ·{" "}
-                        {opportunity.waitlist_count} waitlisted · limit{" "}
-                        {opportunity.max_active_registrations}
-                      </p>
-                      <p>
-                        Waiting-list registration:{" "}
-                        {opportunity.waitlist_enabled ? "Enabled" : "Disabled"}
-                      </p>
-                      {opportunity.expected_rental_duration_months !== null && (
-                        <p>
-                          Expected rental period:{" "}
-                          {opportunity.expected_rental_duration_months} months
-                        </p>
-                      )}
-                    </div>
+                    <span
+                      className={`rental-interest-status status-${opportunity.availability_status}`}
+                    >
+                      {opportunity.availability_status === "open"
+                        ? "Open"
+                        : opportunity.availability_status === "full"
+                          ? "Full"
+                          : "Closed"}
+                    </span>
                   )}
-                  {!isEditing && (
-                    <div className="rental-interest-actions">
+                </div>
+                {opportunity !== undefined && (
+                  <div className="rental-interest-opportunity-summary">
+                    <p>
+                      Expected availability:{" "}
+                      {formatDate(opportunity.available_from)}
+                      {opportunity.available_until !== null
+                        ? ` to ${formatDate(opportunity.available_until)}`
+                        : " onward"}
+                    </p>
+                    <p>
+                      {opportunity.active_registration_count} active ·{" "}
+                      {opportunity.waitlist_count} waitlisted · limit{" "}
+                      {opportunity.max_active_registrations}
+                    </p>
+                    <p>
+                      Waiting-list registration:{" "}
+                      {opportunity.waitlist_enabled ? "Enabled" : "Disabled"}
+                    </p>
+                    {opportunity.expected_rental_duration_months !== null && (
+                      <p>
+                        Expected rental period:{" "}
+                        {opportunity.expected_rental_duration_months} months
+                      </p>
+                    )}
+                  </div>
+                )}
+                {!isEditing && (
+                  <div className="rental-interest-actions">
+                    <button
+                      className="rental-interest-secondary-button"
+                      onClick={() => startEditingOpportunity(listing)}
+                      type="button"
+                    >
+                      {opportunity === undefined
+                        ? "Set future availability"
+                        : "Edit availability"}
+                    </button>
+                    {opportunity?.status === "open" && (
                       <button
-                        className="rental-interest-secondary-button"
-                        onClick={() => startEditingOpportunity(listing)}
+                        className="rental-interest-text-button"
+                        disabled={closingOpportunityId !== null}
+                        onClick={() =>
+                          void handleCloseOpportunity(
+                            opportunity.opportunity_id,
+                          )
+                        }
                         type="button"
                       >
-                        {opportunity === undefined
-                          ? "Set availability"
-                          : "Edit availability"}
+                        {closingOpportunityId === opportunity.opportunity_id
+                          ? "Closing…"
+                          : "Close"}
                       </button>
-                      {opportunity?.status === "open" && (
-                        <button
-                          className="rental-interest-text-button"
-                          disabled={closingOpportunityId !== null}
-                          onClick={() =>
-                            void handleCloseOpportunity(
-                              opportunity.opportunity_id,
-                            )
-                          }
-                          type="button"
-                        >
-                          {closingOpportunityId === opportunity.opportunity_id
-                            ? "Closing…"
-                            : "Close"}
-                        </button>
-                      )}
+                    )}
+                  </div>
+                )}
+                {isEditing && opportunityForm !== null && (
+                  <form
+                    className="rental-interest-form"
+                    onSubmit={(event) =>
+                      void handleSaveOpportunity(event, listing.listing_id)
+                    }
+                  >
+                    <label>
+                      Available from
+                      <input
+                        min={todayString()}
+                        onChange={(event) =>
+                          setOpportunityForm((current) =>
+                            current === null
+                              ? current
+                              : {
+                                  ...current,
+                                  availableFrom: event.target.value,
+                                },
+                          )
+                        }
+                        required
+                        type="date"
+                        value={opportunityForm.availableFrom}
+                      />
+                    </label>
+                    <label>
+                      Available until (optional)
+                      <input
+                        min={opportunityForm.availableFrom || todayString()}
+                        onChange={(event) =>
+                          setOpportunityForm((current) =>
+                            current === null
+                              ? current
+                              : {
+                                  ...current,
+                                  availableUntil: event.target.value,
+                                },
+                          )
+                        }
+                        type="date"
+                        value={opportunityForm.availableUntil}
+                      />
+                    </label>
+                    <label>
+                      Available units (optional)
+                      <input
+                        max="500"
+                        min="1"
+                        onChange={(event) =>
+                          setOpportunityForm((current) =>
+                            current === null
+                              ? current
+                              : {
+                                  ...current,
+                                  availableUnits: event.target.value,
+                                },
+                          )
+                        }
+                        placeholder="No unit limit"
+                        type="number"
+                        value={opportunityForm.availableUnits}
+                      />
+                    </label>
+                    <label>
+                      Active registration limit
+                      <input
+                        max="500"
+                        min="1"
+                        onChange={(event) =>
+                          setOpportunityForm((current) =>
+                            current === null
+                              ? current
+                              : {
+                                  ...current,
+                                  maxActiveRegistrations: event.target.value,
+                                },
+                          )
+                        }
+                        required
+                        type="number"
+                        value={opportunityForm.maxActiveRegistrations}
+                      />
+                    </label>
+                    <label>
+                      Expected rental duration (months, optional)
+                      <input
+                        max="60"
+                        min="1"
+                        onChange={(event) =>
+                          setOpportunityForm((current) =>
+                            current === null
+                              ? current
+                              : {
+                                  ...current,
+                                  expectedRentalDurationMonths:
+                                    event.target.value,
+                                },
+                          )
+                        }
+                        type="number"
+                        value={
+                          opportunityForm.expectedRentalDurationMonths
+                        }
+                      />
+                    </label>
+                    <label>
+                      <input
+                        checked={opportunityForm.waitlistEnabled}
+                        onChange={(event) =>
+                          setOpportunityForm((current) =>
+                            current === null
+                              ? current
+                              : {
+                                  ...current,
+                                  waitlistEnabled:
+                                    event.currentTarget.checked,
+                                },
+                          )
+                        }
+                        type="checkbox"
+                      />
+                      Allow waiting list
+                    </label>
+                    <p className="rental-interest-field-note">
+                      When enabled, tenants must explicitly confirm before
+                      joining the waiting list. Existing waitlisted tenants
+                      remain eligible for priority promotion if a place
+                      opens. The capacity cannot be lower than the current
+                      active count.
+                    </p>
+                    <div className="rental-interest-actions">
+                      <button
+                        className="rental-interest-primary-button"
+                        disabled={savingListingId !== null}
+                        type="submit"
+                      >
+                        {savingListingId === listing.listing_id
+                          ? "Saving…"
+                          : opportunity?.status === "closed"
+                            ? "Reopen opportunity"
+                            : "Save availability"}
+                      </button>
+                      <button
+                        className="rental-interest-text-button"
+                        onClick={cancelEditingOpportunity}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
                     </div>
-                  )}
-                  {isEditing && opportunityForm !== null && (
-                    <form
-                      className="rental-interest-form"
-                      onSubmit={(event) =>
-                        void handleSaveOpportunity(event, listing.listing_id)
-                      }
-                    >
-                      <label>
-                        Available from
-                        <input
-                          min={todayString()}
-                          onChange={(event) =>
-                            setOpportunityForm((current) =>
-                              current === null
-                                ? current
-                                : {
-                                    ...current,
-                                    availableFrom: event.target.value,
-                                  },
-                            )
-                          }
-                          required
-                          type="date"
-                          value={opportunityForm.availableFrom}
-                        />
-                      </label>
-                      <label>
-                        Available until (optional)
-                        <input
-                          min={opportunityForm.availableFrom || todayString()}
-                          onChange={(event) =>
-                            setOpportunityForm((current) =>
-                              current === null
-                                ? current
-                                : {
-                                    ...current,
-                                    availableUntil: event.target.value,
-                                  },
-                            )
-                          }
-                          type="date"
-                          value={opportunityForm.availableUntil}
-                        />
-                      </label>
-                      <label>
-                        Available units (optional)
-                        <input
-                          max="500"
-                          min="1"
-                          onChange={(event) =>
-                            setOpportunityForm((current) =>
-                              current === null
-                                ? current
-                                : {
-                                    ...current,
-                                    availableUnits: event.target.value,
-                                  },
-                            )
-                          }
-                          placeholder="No unit limit"
-                          type="number"
-                          value={opportunityForm.availableUnits}
-                        />
-                      </label>
-                      <label>
-                        Active registration limit
-                        <input
-                          max="500"
-                          min="1"
-                          onChange={(event) =>
-                            setOpportunityForm((current) =>
-                              current === null
-                                ? current
-                                : {
-                                    ...current,
-                                    maxActiveRegistrations: event.target.value,
-                                  },
-                            )
-                          }
-                          required
-                          type="number"
-                          value={opportunityForm.maxActiveRegistrations}
-                        />
-                      </label>
-                      <label>
-                        Expected rental duration (months, optional)
-                        <input
-                          max="60"
-                          min="1"
-                          onChange={(event) =>
-                            setOpportunityForm((current) =>
-                              current === null
-                                ? current
-                                : {
-                                    ...current,
-                                    expectedRentalDurationMonths:
-                                      event.target.value,
-                                  },
-                            )
-                          }
-                          type="number"
-                          value={
-                            opportunityForm.expectedRentalDurationMonths
-                          }
-                        />
-                      </label>
-                      <label>
-                        <input
-                          checked={opportunityForm.waitlistEnabled}
-                          onChange={(event) =>
-                            setOpportunityForm((current) =>
-                              current === null
-                                ? current
-                                : {
-                                    ...current,
-                                    waitlistEnabled:
-                                      event.currentTarget.checked,
-                                  },
-                            )
-                          }
-                          type="checkbox"
-                        />
-                        Allow waiting list
-                      </label>
-                      <p className="rental-interest-field-note">
-                        When enabled, tenants must explicitly confirm before
-                        joining the waiting list. Existing waitlisted tenants
-                        remain eligible for priority promotion if a place
-                        opens. The capacity cannot be lower than the current
-                        active count.
-                      </p>
-                      <div className="rental-interest-actions">
-                        <button
-                          className="rental-interest-primary-button"
-                          disabled={savingListingId !== null}
-                          type="submit"
-                        >
-                          {savingListingId === listing.listing_id
-                            ? "Saving…"
-                            : opportunity?.status === "closed"
-                              ? "Reopen opportunity"
-                              : "Save availability"}
-                        </button>
-                        <button
-                          className="rental-interest-text-button"
-                          onClick={cancelEditingOpportunity}
-                          type="button"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </form>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section
-        aria-labelledby="received-rental-interests-heading"
-        className="rental-interest-subsection"
-      >
-        <div className="rental-interest-subheading">
-          <div>
-            <h3 id="received-rental-interests-heading">
-              Tenant registrations
-            </h3>
-            <p>
-              Sorted by the platform priority: status, preference fit,
-              availability date, then registration time.
-            </p>
-          </div>
-          <label className="rental-interest-sort-control">
-            Sort
-            <select
-              onChange={(event) => setSortOrder(event.target.value)}
-              value={sortOrder}
-            >
-              <option value="priority">Recommended priority</option>
-              <option value="compatibility">Compatibility score</option>
-              <option value="move_in">Move-in date</option>
-              <option value="newest">Newest registration</option>
-              <option value="budget_high">Budget: high to low</option>
-            </select>
-          </label>
+                  </form>
+                )}
+              </article>
+            );
+          })}
         </div>
+      )}
+    </section>
+  );
+
+  const registrations = (
+    <section
+      aria-labelledby="received-rental-interests-heading"
+      className="rental-interest-subsection"
+    >
+      <div className="rental-interest-subheading">
+        <div>
+          <h2 id="received-rental-interests-heading">Tenant registrations</h2>
+          {hasRegistrations && <p>Status updates do not send messages or create bookings.</p>}
+        </div>
+        {hasRegistrations && <label className="rental-interest-sort-control">
+          Sort
+          <select
+            onChange={(event) => setSortOrder(event.target.value)}
+            value={sortOrder}
+          >
+            <option value="priority">Recommended priority</option>
+            <option value="compatibility">Compatibility score</option>
+            <option value="move_in">Move-in date</option>
+            <option value="newest">Newest registration</option>
+            <option value="budget_high">Budget: high to low</option>
+          </select>
+        </label>}
+      </div>
+      {hasRegistrations && <details className="future-interest-filters">
+        <summary>{filtersApplied ? "Filters (applied)" : "Filters"}</summary>
         <form className="rental-interest-filter-form" onSubmit={handleApplyFilters}>
           <label>
             Opportunity
@@ -889,130 +868,122 @@ export default function LandlordRentalInterestsPanel({
             </button>
           </div>
         </form>
+      </details>}
 
-        {interestError !== null && (
-          <p className="message message-error" role="alert">
-            {interestError}
-          </p>
+      {interestError !== null && (
+        <div className="future-interest-empty">
+          <p className="message message-error" role="alert">{interestError}</p>
+          <button className="rental-interest-secondary-button" type="button" onClick={() => void loadInterests(appliedFilters)}>
+            Retry registrations
+          </button>
+        </div>
+      )}
+      {isLoadingInterests && (
+        <p className="rental-interest-inline-state" role="status">
+          Loading tenant registrations…
+        </p>
+      )}
+      {!isLoadingInterests &&
+        interestError === null &&
+        visibleInterests.length === 0 && (
+          <div className="future-interest-empty">
+            <p role="status">{filtersApplied ? "No registrations match these filters." : "No tenant interest yet."}</p>
+            {filtersApplied && <button className="rental-interest-secondary-button" type="button" onClick={() => void handleClearFilters()}>
+              Clear filters
+            </button>}
+            {!filtersApplied && hasPublishedWindow && <p>Registrations will appear here when tenants express interest.</p>}
+          </div>
         )}
-        {isLoadingInterests && (
-          <p className="rental-interest-inline-state" role="status">
-            Loading tenant registrations…
-          </p>
-        )}
-        {!isLoadingInterests &&
-          interestError === null &&
-          visibleInterests.length === 0 && (
-            <p className="rental-interest-empty-filter">
-              No tenant registrations match the selected filters.
-            </p>
-          )}
-        {!isLoadingInterests && visibleInterests.length > 0 && (
-          <ul className="rental-interest-list">
-            {visibleInterests.map((interest) => {
-              const opportunity = opportunities.find(
-                (item) =>
-                  item.opportunity_id === interest.opportunity.opportunity_id,
-              );
-              const canUpdate =
-                opportunity?.status === "open" &&
-                (interest.status === "active" ||
-                  interest.status === "contacted" ||
-                  interest.status === "invited_to_apply");
-              return (
-                <li className="rental-interest-card" key={interest.interest_id}>
-                  <div className="rental-interest-card-heading">
-                    <div>
-                      <h4>{interest.tenant_name}</h4>
-                      <p>
-                        {interest.opportunity.listing_title} ·{" "}
-                        {interest.opportunity.area_name}
-                      </p>
-                    </div>
-                    <span
-                      className={`rental-interest-status status-${interest.status}`}
-                    >
-                      {statusLabels[interest.status]}
-                    </span>
-                  </div>
-                  <dl className="rental-interest-facts">
-                    <div>
-                      <dt>Move-in date</dt>
-                      <dd>{formatDate(interest.expected_move_in_date)}</dd>
-                    </div>
-                    <div>
-                      <dt>Duration</dt>
-                      <dd>{interest.expected_duration_months} months</dd>
-                    </div>
-                    <div>
-                      <dt>Monthly budget</dt>
-                      <dd>{formatRent(interest.monthly_budget)}</dd>
-                    </div>
-                    <div>
-                      <dt>Compatibility</dt>
-                      <dd>{interest.compatibility_score}/100</dd>
-                    </div>
-                    <div>
-                      <dt>Registered</dt>
-                      <dd>{formatDateTime(interest.registered_at)}</dd>
-                    </div>
-                  </dl>
-                  <div className="rental-interest-reasons">
-                    <strong>Priority details</strong>
-                    {interest.compatibility_reasons.length > 0 ? (
-                      <ul>
-                        {interest.compatibility_reasons.map((reason) => (
-                          <li key={reason}>{reason}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p>No additional preference matches were recorded.</p>
-                    )}
-                  </div>
-                  {interest.required_amenities.length > 0 && (
-                    <p className="rental-interest-preferences">
-                      Required amenities:{" "}
-                      {interest.required_amenities.join(", ")}
+      {!isLoadingInterests && visibleInterests.length > 0 && (
+        <ul className="rental-interest-list">
+          {visibleInterests.map((interest) => {
+            const opportunity = opportunities.find(
+              (item) =>
+                item.opportunity_id === interest.opportunity.opportunity_id,
+            );
+            const canUpdate =
+              opportunity?.status === "open" &&
+              (interest.status === "active" ||
+                interest.status === "contacted" ||
+                interest.status === "invited_to_apply");
+            return (
+              <li className="rental-interest-card" key={interest.interest_id}>
+                <div className="rental-interest-card-heading">
+                  <div>
+                    <h4>{interest.tenant_name}</h4>
+                    <p>
+                      {interest.opportunity.listing_title} ·{" "}
+                      {interest.opportunity.area_name}
                     </p>
+                  </div>
+                  <span
+                    className={`rental-interest-status status-${interest.status}`}
+                  >
+                    {statusLabels[interest.status]}
+                  </span>
+                </div>
+                <dl className="rental-interest-facts">
+                  <div>
+                    <dt>Move-in date</dt>
+                    <dd>{formatDate(interest.expected_move_in_date)}</dd>
+                  </div>
+                  <div>
+                    <dt>Duration</dt>
+                    <dd>{interest.expected_duration_months} months</dd>
+                  </div>
+                  <div>
+                    <dt>Monthly budget</dt>
+                    <dd>{formatRent(interest.monthly_budget)}</dd>
+                  </div>
+                  <div>
+                    <dt>Compatibility</dt>
+                    <dd>{interest.compatibility_score}/100</dd>
+                  </div>
+                  <div>
+                    <dt>Registered</dt>
+                    <dd>{formatDateTime(interest.registered_at)}</dd>
+                  </div>
+                </dl>
+                <div className="rental-interest-reasons">
+                  <strong>Priority details</strong>
+                  {interest.compatibility_reasons.length > 0 ? (
+                    <ul>
+                      {interest.compatibility_reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>No additional preference matches were recorded.</p>
                   )}
-                  {interest.status === "waitlisted" && (
-                    <p className="rental-interest-status-description">
-                      This registration is waitlisted and does not occupy an
-                      active place.
-                    </p>
-                  )}
-                  <div className="rental-interest-actions">
-                    {canUpdate && interest.status === "active" && (
-                      <>
-                        <button
-                          className="rental-interest-secondary-button"
-                          disabled={updatingInterestId !== null}
-                          onClick={() =>
-                            void handleInterestStatus(
-                              interest.interest_id,
-                              "contacted",
-                            )
-                          }
-                          type="button"
-                        >
-                          Mark contacted
-                        </button>
-                        <button
-                          className="rental-interest-primary-button"
-                          disabled={updatingInterestId !== null}
-                          onClick={() =>
-                            void handleInterestStatus(
-                              interest.interest_id,
-                              "invited_to_apply",
-                            )
-                          }
-                          type="button"
-                        >
-                          Invite to apply
-                        </button>
-                      </>
-                    )}
-                    {canUpdate && interest.status === "contacted" && (
+                </div>
+                {interest.required_amenities.length > 0 && (
+                  <p className="rental-interest-preferences">
+                    Required amenities:{" "}
+                    {interest.required_amenities.join(", ")}
+                  </p>
+                )}
+                {interest.status === "waitlisted" && (
+                  <p className="rental-interest-status-description">
+                    This registration is waitlisted and does not occupy an
+                    active place.
+                  </p>
+                )}
+                <div className="rental-interest-actions">
+                  {canUpdate && interest.status === "active" && (
+                    <>
+                      <button
+                        className="rental-interest-secondary-button"
+                        disabled={updatingInterestId !== null}
+                        onClick={() =>
+                          void handleInterestStatus(
+                            interest.interest_id,
+                            "contacted",
+                          )
+                        }
+                        type="button"
+                      >
+                        Mark contacted
+                      </button>
                       <button
                         className="rental-interest-primary-button"
                         disabled={updatingInterestId !== null}
@@ -1026,29 +997,80 @@ export default function LandlordRentalInterestsPanel({
                       >
                         Invite to apply
                       </button>
-                    )}
-                    {canUpdate && interest.status === "invited_to_apply" && (
-                      <button
-                        className="rental-interest-primary-button"
-                        disabled={updatingInterestId !== null}
-                        onClick={() =>
-                          void handleInterestStatus(
-                            interest.interest_id,
-                            "converted",
-                          )
-                        }
-                        type="button"
-                      >
-                        Mark converted
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                    </>
+                  )}
+                  {canUpdate && interest.status === "contacted" && (
+                    <button
+                      className="rental-interest-primary-button"
+                      disabled={updatingInterestId !== null}
+                      onClick={() =>
+                        void handleInterestStatus(
+                          interest.interest_id,
+                          "invited_to_apply",
+                        )
+                      }
+                      type="button"
+                    >
+                      Invite to apply
+                    </button>
+                  )}
+                  {canUpdate && interest.status === "invited_to_apply" && (
+                    <button
+                      className="rental-interest-primary-button"
+                      disabled={updatingInterestId !== null}
+                      onClick={() =>
+                        void handleInterestStatus(
+                          interest.interest_id,
+                          "converted",
+                        )
+                      }
+                      type="button"
+                    >
+                      Mark converted
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
+  );
+
+  return (
+    <div className="rental-interest-landlord-panel" id="future-interest">
+      {hasRegistrations && (
+        <div className="future-interest-actions">
+          <button
+            className="rental-interest-secondary-button"
+            type="button"
+            onClick={() => {
+              availabilityHeading.current?.focus({ preventScroll: true });
+              availabilityHeading.current?.scrollIntoView({ block: "start" });
+            }}
+          >
+            Manage future availability
+          </button>
+        </div>
+      )}
+
+      {actionError !== null && (
+        <p className="message message-error" role="alert">
+          {actionError}
+        </p>
+      )}
+      {notice !== null && (
+        <p className="message message-success" role="status">
+          {notice}
+        </p>
+      )}
+
+      {hasRegistrations ? (
+        <>{registrations}{availability}</>
+      ) : (
+        <>{availability}{showRegistrations && registrations}</>
+      )}
+    </div>
   );
 }

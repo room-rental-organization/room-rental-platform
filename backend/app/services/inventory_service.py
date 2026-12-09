@@ -1,21 +1,25 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Literal, get_args, overload
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
+import sqlite3
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, select, true, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import Select, and_, exists, func, insert, or_, select, true, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.config import get_settings
-from app.models.inventory import Property, RentableSpace
+from app.models.amenity import Amenity
+from app.models.area import Area
+from app.models.inventory import Property, PropertyCoverPhoto, RentableSpace
 from app.models.listing import Listing
 from app.repositories.area_repository import AreaRepository
+from app.repositories.listing_repository import ListingRepository
 from app.repositories.inventory_state import (
     ARCHIVE_BLOCKERS,
     SPACE_BLOCKER_CODES,
@@ -42,18 +46,28 @@ from app.schemas.inventory import (
     PropertySpaceCounts,
     PropertyWithSpaceCounts,
     PropertyResponse,
+    PropertyRoomDefaultsUpdate,
     PropertyUpdate,
     RentableSpaceCreate,
     RentableSpaceDeclaration,
     RentableSpacePage,
     RentableSpaceReadResponse,
     RentableSpaceResponse,
+    RoomAdvertisementDefaults,
     RoomRentalState,
     RoomReconciliationReason,
     RentableSpaceUpdate,
 )
 from app.services.inventory_workflow_guard import begin_sqlite_inventory_write
+from app.services.listing_service import ListingService
 from app.services.security_audit_service import record_security_audit
+
+
+PROPERTY_REGISTRATION_COLUMNS = ("properties.location", "properties.facility_ids")
+
+
+class PropertyRegistrationMetadataUnavailable(Exception):
+    pass
 
 
 class InventoryNotFoundError(Exception):
@@ -97,15 +111,20 @@ class InventoryAreaError(Exception):
     pass
 
 
+class InventoryAmenityError(Exception):
+    pass
+
+
 def _request_digest(values: dict[str, object]) -> bytes:
     return sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).digest()
 
 
 def _space_creation_digest(property_id: int, room: RentableSpaceDeclaration) -> bytes:
     # Match the original single-room digest, including its affirmative confirmation.
-    return _request_digest({
-        "property_id": property_id, "name": room.name, "space_key": room.space_key, "confirmed": True,
-    })
+    values = {"property_id": property_id, "name": room.name, "space_key": room.space_key, "confirmed": True}
+    if room.advertisement_defaults is not None:
+        values["advertisement_defaults"] = room.advertisement_defaults.model_dump(mode="json")
+    return _request_digest(values)
 
 
 def _new_manual_space(
@@ -117,6 +136,9 @@ def _new_manual_space(
         name=room.name,
         space_key=room.space_key,
         origin="manual",
+        publication_policy="confirmed_opening",
+        advertisement_defaults=(room.advertisement_defaults.model_dump(mode="json")
+                                if room.advertisement_defaults is not None else None),
         membership_confirmed_at=confirmed_at,
         membership_confirmed_by_user_id=landlord_id,
         client_request_id=room.client_request_id,
@@ -170,8 +192,8 @@ def is_listing_space_conflict(error: IntegrityError) -> bool:
     )
 
 
-def _ensure_replay_matches(existing: Property | RentableSpace, digest: bytes) -> None:
-    if existing.create_request_hash != digest:
+def _ensure_replay_matches(existing_digest: bytes | None, digest: bytes) -> None:
+    if existing_digest != digest:
         raise InventoryConflictError("Client request ID was already used with different input.")
 
 
@@ -195,34 +217,170 @@ class InventoryService:
     def create_property(
         self, landlord_id: int, changes: PropertyCreate,
     ) -> tuple[PropertyResponse, bool]:
-        values = changes.model_dump(exclude={"client_request_id"})
+        values = changes.model_dump(mode="json", exclude={"client_request_id"})
+        for field in ("location", "facility_ids"):
+            if values[field] is None:
+                del values[field]
+        if changes.facility_ids is not None:
+            values["facility_ids"] = sorted(set(changes.facility_ids))
         digest = _request_digest(values)
-        key = changes.client_request_id
+        try:
+            return self._create_property(landlord_id, changes, values, digest)
+        except DBAPIError as exc:
+            if not self._missing_optional_column(exc, PROPERTY_REGISTRATION_COLUMNS):
+                raise
+            return self._create_property(landlord_id, changes, values, digest, include_metadata=False)
+
+    def _create_property(
+        self, landlord_id: int, changes: PropertyCreate, values: dict, digest: bytes,
+        *, include_metadata: bool = True,
+    ) -> tuple[PropertyResponse, bool]:
+        projection = self._property_read_query(landlord_id)
+        if include_metadata:
+            projection = projection.add_columns(Property.location, Property.facility_ids)
+        lookup = projection.add_columns(Property.create_request_hash).where(
+            Property.client_request_id == changes.client_request_id,
+        )
         try:
             with self._write():
-                existing = self._property_for_request(landlord_id, key)
+                existing = self._property_for_request(lookup)
                 if existing is not None:
-                    _ensure_replay_matches(existing, digest)
+                    _ensure_replay_matches(existing["create_request_hash"], digest)
                     return PropertyResponse.model_validate(existing), False
                 self._require_area(changes.area_id)
-                item = Property(
-                    landlord_id=landlord_id, client_request_id=key,
+                if include_metadata:
+                    self._require_amenities(changes.facility_ids or [])
+                else:
+                    location = changes.location
+                    manual_address_only = location is None or (
+                        location.source == "manual"
+                        and location.model_dump(exclude_none=True) == {"source": "manual"}
+                    )
+                    if changes.facility_ids is not None or not manual_address_only:
+                        raise PropertyRegistrationMetadataUnavailable
+                    # The core record already contains the typed address. Keep the original request
+                    # digest so retrying it after the additive migration preserves its identity.
+                    values = {field: value for field, value in values.items() if field not in {"location", "facility_ids"}}
+                statement = insert(Property.__table__).values(
+                    landlord_id=landlord_id, client_request_id=changes.client_request_id,
                     create_request_hash=digest, **values,
-                )
-                self._db.add(item)
-                self._db.flush()
-                return PropertyResponse.model_validate(item), True
+                ).returning(*projection.selected_columns)
+                return PropertyResponse.model_validate(self._db.execute(statement).mappings().one()), True
         except IntegrityError as exc:
             if not _is_unique_conflict(exc):
                 raise
-            existing = self._property_for_request(landlord_id, key)
+            existing = self._property_for_request(lookup)
             if existing is None:
                 raise InventoryConflictError("Property creation conflicts with existing inventory.") from None
-            _ensure_replay_matches(existing, digest)
+            _ensure_replay_matches(existing["create_request_hash"], digest)
             return PropertyResponse.model_validate(existing), False
 
+    def _property_for_request(self, lookup: Select) -> RowMapping | None:
+        return self._db.execute(lookup).mappings().one_or_none()
+
+    def get_property_cover(self, landlord_id: int, property_id: int) -> PropertyCoverPhoto:
+        photo = self._db.scalar(select(PropertyCoverPhoto).where(
+            PropertyCoverPhoto.landlord_id == landlord_id, PropertyCoverPhoto.property_id == property_id,
+        ))
+        if photo is None:
+            raise InventoryNotFoundError
+        return photo
+
+    def save_property_cover(self, landlord_id: int, property_id: int, content_type: str, content: bytes) -> None:
+        with self._write():
+            _require_active(self._owned_property(landlord_id, property_id, lock=True))
+            photo = self._db.get(PropertyCoverPhoto, property_id)
+            if photo is None:
+                photo = PropertyCoverPhoto(property_id=property_id, landlord_id=landlord_id)
+                self._db.add(photo)
+            photo.content_type = content_type
+            photo.content = content
+            record_security_audit(self._db, actor_user_id=landlord_id, actor_role="landlord",
+                                  action_type="inventory.property_cover_saved", resource_type="property",
+                                  resource_id=property_id)
+
+    def delete_property_cover(self, landlord_id: int, property_id: int) -> None:
+        with self._write():
+            _require_active(self._owned_property(landlord_id, property_id, lock=True))
+            photo = self._db.get(PropertyCoverPhoto, property_id)
+            if photo is not None:
+                self._db.delete(photo)
+                record_security_audit(self._db, actor_user_id=landlord_id, actor_role="landlord",
+                                      action_type="inventory.property_cover_removed", resource_type="property",
+                                      resource_id=property_id)
+
+    def update_property_room_defaults(
+        self, landlord_id: int, property_id: int, changes: PropertyRoomDefaultsUpdate,
+    ) -> list[RentableSpaceResponse]:
+        targets = {room.rentable_space_id: room.row_version for room in changes.rooms}
+        patch = changes.defaults.model_dump(mode="json", exclude_unset=True)
+        with self._write():
+            _require_active(self._owned_property(landlord_id, property_id, lock=True))
+            rows = self._db.execute(
+                self._space_query(landlord_id).where(
+                    RentableSpace.property_id == property_id, RentableSpace.rentable_space_id.in_(targets),
+                ).order_by(RentableSpace.rentable_space_id).with_for_update(of=RentableSpace)
+                .execution_options(populate_existing=True),
+            ).all()
+            if len(rows) != len(targets):
+                raise InventoryNotFoundError
+            self._require_amenities(changes.defaults.amenity_ids or [])
+            for space, _ in rows:
+                _require_active(space)
+                _require_current_version(space, targets[space.rentable_space_id])
+                defaults = RoomAdvertisementDefaults.model_validate({**(space.advertisement_defaults or {}), **patch})
+                space.advertisement_defaults = defaults.model_dump(mode="json")
+                space.row_version += 1
+            self._db.flush()
+            return [self._space_response(space, listing_id) for space, listing_id in rows]
+
     def get_property(self, landlord_id: int, property_id: int) -> PropertyResponse:
-        return PropertyResponse.model_validate(self._owned_property(landlord_id, property_id))
+        rows = self._read_properties(self._property_read_query(landlord_id).where(Property.property_id == property_id))
+        if not rows:
+            raise InventoryNotFoundError
+        return PropertyResponse.model_validate(rows[0])
+
+    @staticmethod
+    def _property_read_query(landlord_id: int):
+        return select(
+            Property.property_id, Property.name, Property.area_id, Property.private_address,
+            Property.archived_at, Property.created_at, Property.updated_at, Property.row_version,
+        ).where(Property.landlord_id == landlord_id)
+
+    def _read_properties(self, query):
+        return self._read_registration_projection(
+            query.add_columns(Property.location, Property.facility_ids), lambda: query,
+            PROPERTY_REGISTRATION_COLUMNS,
+        ).all()
+
+    def _read_registration_projection(
+        self, query: Select, legacy_query: Callable[[], Select], optional_columns: tuple[str, ...],
+    ):
+        try:
+            return self._db.execute(query).mappings()
+        except DBAPIError as exc:
+            if not self._missing_optional_column(exc, optional_columns):
+                raise
+            # These owner reads do not write. Clear PostgreSQL's aborted transaction before retrying
+            # the same owner-scoped projection without the optional B1 columns.
+            self._db.rollback()
+            return self._db.execute(legacy_query()).mappings()
+
+    @staticmethod
+    def _missing_optional_column(exc: DBAPIError, optional_columns: tuple[str, ...]) -> bool:
+        error = exc.orig
+        if getattr(error, "sqlstate", None) == "42703":
+            message = getattr(getattr(error, "diag", None), "message_primary", "")
+            return message in {f"column {column} does not exist" for column in optional_columns}
+        return isinstance(error, sqlite3.OperationalError) and str(error) in {
+            f"no such column: {column}" for column in optional_columns
+        }
+
+    def _require_owned_property_id(self, landlord_id: int, property_id: int) -> None:
+        if self._db.scalar(select(Property.property_id).where(
+            Property.landlord_id == landlord_id, Property.property_id == property_id,
+        )) is None:
+            raise InventoryNotFoundError
 
     def list_properties(
         self,
@@ -232,16 +390,23 @@ class InventoryService:
         limit: int = 50,
         archived: bool | None = None,
         space_counts: bool = False,
+        search: str | None = None,
     ) -> PropertyPage:
         limit = self._page_limit(limit)
-        query = select(Property).where(Property.landlord_id == landlord_id)
+        query = self._property_read_query(landlord_id)
         if cursor is not None:
             query = query.where(Property.property_id > cursor)
         if archived is not None:
             query = query.where(Property.archived_at.is_not(None) if archived else Property.archived_at.is_(None))
-        rows = self._db.scalars(query.order_by(Property.property_id).limit(limit + 1)).all()
+        if search and (term := search.strip().lower()):
+            locality_match = select(Area.area_id).where(
+                Area.area_id == Property.area_id,
+                func.lower(Area.name).contains(term, autoescape=True),
+            ).exists()
+            query = query.where(or_(func.lower(Property.name).contains(term, autoescape=True), locality_match))
+        rows = self._read_properties(query.order_by(Property.property_id).limit(limit + 1))
         items = [PropertyResponse.model_validate(row) for row in rows[:limit]]
-        next_cursor = rows[limit - 1].property_id if len(rows) > limit else None
+        next_cursor = items[-1].property_id if len(rows) > limit else None
         if not space_counts:
             return PropertyPage(items=items, next_cursor=next_cursor)
         if not items:
@@ -255,6 +420,7 @@ class InventoryService:
         }
         empty = PropertySpaceCounts(
             active_managed_spaces=0, spaces_with_open_vacancies=0, spaces_with_current_occupancies=0,
+            spaces_without_recorded_rental_status=0,
         )
         return PropertyPageWithSpaceCounts(
             items=[
@@ -268,10 +434,15 @@ class InventoryService:
         self, landlord_id: int, property_id: int, expected_version: int, changes: PropertyUpdate,
     ) -> PropertyResponse:
         with self._write():
-            item = self._owned_property(landlord_id, property_id)
+            item = self._owned_property(landlord_id, property_id, lock=True)
             _require_current_version(item, expected_version)
             _require_active(item)
-            values = changes.model_dump(exclude_unset=True)
+            values = changes.model_dump(mode="json", exclude_unset=True)
+            if "facility_ids" in values and changes.facility_ids is not None:
+                self._require_amenities(changes.facility_ids)
+                values["facility_ids"] = sorted(set(changes.facility_ids))
+            if "private_address" in values and values["private_address"] != item.private_address and "location" not in values:
+                values["location"] = None
             if "area_id" in values:
                 self._require_area(changes.area_id)
             for field, value in values.items():
@@ -293,6 +464,8 @@ class InventoryService:
                 if existing is not None:
                     return self._space_replay(existing, digest), False
                 _require_active(parent)
+                if changes.advertisement_defaults is not None:
+                    self._require_amenities(changes.advertisement_defaults.amenity_ids or [])
                 space = _new_manual_space(landlord_id, property_id, changes, digest, datetime.now(timezone.utc))
                 self._db.add(space)
                 self._db.flush()
@@ -334,6 +507,10 @@ class InventoryService:
                 if replay is not None:
                     return replay
 
+                self._require_amenities({
+                    amenity_id for room in rooms if room.advertisement_defaults is not None
+                    for amenity_id in room.advertisement_defaults.amenity_ids or []
+                })
                 now = datetime.now(timezone.utc)
                 spaces = [
                     _new_manual_space(landlord_id, property_id, room, digest, now)
@@ -422,9 +599,11 @@ class InventoryService:
 
     def get_space(self, landlord_id: int, space_id: int) -> RentableSpaceReadResponse:
         today = date.today()
-        row = self._db.execute(
+        row = self._read_registration_projection(
             room_rental_state(landlord_id, today, space_id=space_id),
-        ).mappings().one_or_none()
+            lambda: room_rental_state(landlord_id, today, space_id=space_id, include_registration_metadata=False),
+            ("rentable_spaces.advertisement_defaults",),
+        ).one_or_none()
         if row is None:
             raise InventoryNotFoundError
         return self._read_space_response(row, today)
@@ -439,13 +618,14 @@ class InventoryService:
         property_id: int | None = None,
         provisional: bool | None = None,
         as_of_date: date | None = None,
+        management_now: datetime | None = None,
     ) -> RentableSpacePage:
         limit = self._page_limit(limit)
         query = select(RentableSpace.rentable_space_id.label("space_id")).where(
             RentableSpace.landlord_id == landlord_id,
         )
         if property_id is not None:
-            self._owned_property(landlord_id, property_id)
+            self._require_owned_property_id(landlord_id, property_id)
             query = query.where(RentableSpace.property_id == property_id)
         if cursor is not None:
             query = query.where(RentableSpace.rentable_space_id > cursor)
@@ -462,22 +642,67 @@ class InventoryService:
         visible = select(window.c.space_id).order_by(window.c.space_id).limit(limit)
         has_more = select(func.count()).select_from(window).scalar_subquery() > limit
         today = as_of_date or date.today()
-        rows = self._db.execute(
+        rows = self._read_registration_projection(
             room_rental_state(landlord_id, today, room_ids=visible).add_columns(has_more.label("has_more")),
-        ).mappings().all()
+            lambda: room_rental_state(
+                landlord_id, today, room_ids=visible, include_registration_metadata=False,
+            ).add_columns(has_more.label("has_more")),
+            ("rentable_spaces.advertisement_defaults",),
+        ).all()
+        items = [self._read_space_response(row, today) for row in rows]
+        if management_now is not None:
+            self._set_group_management_status(landlord_id, items, management_now)
         return RentableSpacePage(
-            items=[self._read_space_response(row, today) for row in rows],
+            items=items,
             next_cursor=rows[-1]["space_id"] if rows and rows[-1]["has_more"] else None,
         )
+
+    def _set_group_management_status(
+        self, landlord_id: int, rooms: list[RentableSpaceReadResponse], now: datetime,
+    ) -> None:
+        ids = [room.listing_id for room in rooms if room.listing_id is not None and room.archived_at is None]
+        advertised = set()
+        if ids:
+            published = ListingRepository(self._db).public_statement(tuple(ListingService.PUBLISHED_DECISIONS), now)
+            advertised = set(self._db.scalars(published.with_only_columns(Listing.listing_id).where(
+                Listing.landlord_id == landlord_id, Listing.listing_id.in_(ids),
+            )))
+        for room in rooms:
+            state = room.rental_state
+            vacancy = state.active_vacancy
+            expires = vacancy.expires_at if vacancy else None
+            if expires is not None and expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+            active = room.archived_at is None
+            state.publicly_advertised = active and room.listing_id in advertised
+            state.confirmed_vacant = (
+                active and state.current_occupancy is False and not state.reconciliation_required
+                and vacancy is not None and vacancy.status == "open" and vacancy.availability_date <= state.as_of_date
+                and (expires is None or expires > now)
+            )
 
     def update_space(
         self, landlord_id: int, space_id: int, expected_version: int, changes: RentableSpaceUpdate,
     ) -> RentableSpaceResponse:
         with self._write():
             space, listing_id = self._owned_space(landlord_id, space_id)
+            property_id = space.property_id
+            if property_id is not None:
+                _require_active(self._owned_property(landlord_id, property_id, lock=True))
+            space, listing_id = self._owned_space(landlord_id, space_id, lock=True)
+            if space.property_id != property_id:
+                raise InventoryStaleVersionError
             _require_current_version(space, expected_version)
             _require_active(space)
-            space.name = changes.name
+            if "advertisement_defaults" in changes.model_fields_set:
+                if property_id is None:
+                    raise InventoryConflictError("Confirm the room's property before saving advertisement defaults.")
+                defaults = changes.advertisement_defaults
+                if defaults is not None:
+                    self._require_amenities(defaults.amenity_ids or [])
+                space.advertisement_defaults = defaults.model_dump(mode="json") if defaults is not None else None
+            if changes.name is not None:
+                space.name = changes.name
             space.row_version += 1
             self._db.flush()
             return self._space_response(space, listing_id)
@@ -614,7 +839,7 @@ class InventoryService:
             func.count().filter(Property.archived_at.is_not(None)).label("archived_properties"),
         ).where(Property.landlord_id == landlord_id)
         if property_id is not None:
-            self._owned_property(landlord_id, property_id)
+            self._require_owned_property_id(landlord_id, property_id)
             counts = counts.where(Property.property_id == property_id)
         properties = counts.subquery()
         spaces = inventory_summary(
@@ -793,18 +1018,19 @@ class InventoryService:
         })
 
     def _space_replay(self, existing: RentableSpace, digest: bytes) -> RentableSpaceResponse:
-        _ensure_replay_matches(existing, digest)
+        _ensure_replay_matches(existing.create_request_hash, digest)
         return self._space_response(*self._owned_space(existing.landlord_id, existing.rentable_space_id))
-
-    def _property_for_request(self, landlord_id: int, key: UUID) -> Property | None:
-        return self._db.scalar(select(Property).where(
-            Property.landlord_id == landlord_id, Property.client_request_id == key,
-        ).execution_options(populate_existing=True))
 
     def _space_for_request(self, landlord_id: int, key: UUID) -> RentableSpace | None:
         return self._db.scalar(select(RentableSpace).where(
             RentableSpace.landlord_id == landlord_id, RentableSpace.client_request_id == key,
         ).execution_options(populate_existing=True))
+
+    def _require_amenities(self, amenity_ids: list[int] | set[int]) -> None:
+        if amenity_ids and set(self._db.scalars(select(Amenity.amenity_id).where(
+            Amenity.amenity_id.in_(amenity_ids),
+        ))) != set(amenity_ids):
+            raise InventoryAmenityError
 
     def _require_area(self, area_id: int | None) -> None:
         if area_id is not None and self._areas.get_by_id(area_id) is None:

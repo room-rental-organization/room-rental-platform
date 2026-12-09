@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.assistant import AssistantConversation, AssistantMessage
+from app.models.assistant import AssistantMessage
 from app.models.user import User
 from app.schemas.assistant import (
     AssistantConfirmListingResponse,
@@ -27,6 +27,7 @@ from app.services.assistant_service import (
     AssistantRolePermissionError,
     AssistantService,
 )
+from app.services.inventory_service import InventoryConflictError
 from app.services.landlord_listing_service import (
     ListingAmenityNotFoundError,
     ListingAreaNotFoundError,
@@ -236,7 +237,7 @@ def confirm_assistant_listing(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
-    except AssistantListingAlreadyCreatedError as exc:
+    except (AssistantListingAlreadyCreatedError, InventoryConflictError) as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),

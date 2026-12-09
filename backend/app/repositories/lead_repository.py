@@ -8,7 +8,6 @@ from app.models.lead import Lead, LeadDisputeHistory, LeadStageHistory
 from app.models.listing import Listing
 from app.models.report import Report
 from app.models.user import User
-from app.models.vacancy import Vacancy
 
 
 class LeadRepository:

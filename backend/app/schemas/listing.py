@@ -60,6 +60,9 @@ class LandlordListingResponse(ListingResponse):
 
 
 class PublicListingResponse(ListingResponse):
+    effective_availability_date: date | None = None
+    availability_source: Literal["vacancy", "legacy_advertisement"] | None = None
+    public_availability_state: Literal["available_now", "available_from"] | None = None
     has_map_location: bool = False
     approximate_latitude: float | None = Field(
         default=None,

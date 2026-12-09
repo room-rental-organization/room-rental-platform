@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
-  confirmMyInventoryRoom, createMyInventoryRoom, createMyProperty, getAreas, getMyInventoryRoom,
-  getMyProperties, getMyProperty, updateMyInventoryRoom, updateMyProperty,
+  ApiError, confirmMyInventoryRoom, createMyInventoryRoom, createMyProperty, getAmenities, getAreas, getMyInventoryRoom,
+  getMyProperties, getMyProperty, resolveArea, updateMyInventoryRoom, updateMyProperty,
   type InventoryProperty, type InventoryRoom, type InventorySnapshot, type PropertyFields,
 } from "../api";
 import AppLink from "../components/AppLink";
 import GoogleAddressSearch, { type GoogleAddressSelection } from "../components/GoogleAddressSearch";
 import RoomMap from "../components/RoomMap";
+import PropertyCoverPhoto from "./PropertyCoverPhoto";
 import { Pagination, usePageCursor } from "./InventoryPagination";
 import {
   changedPropertyFields, creationRequestIds, errorStatus, registrationError, suggestRoomReference, validRoomReference,
@@ -32,7 +33,11 @@ type Context =
   | { kind: "room-edit"; room: InventorySnapshot<InventoryRoom> }
   | { kind: "room-assign"; room: InventorySnapshot<InventoryRoom> };
 
-type Draft = { name: string; area: string; address: string; reference: string };
+type Draft = {
+  name: string; area: string; address: string; reference: string;
+  location?: PropertyFields["location"];
+  facilityIds?: PropertyFields["facility_ids"];
+};
 
 async function readContext(view: RegistrationView, accessToken: string, signal?: AbortSignal): Promise<Context> {
   switch (view.kind) {
@@ -51,6 +56,8 @@ function draftFrom(context: Context): Draft {
     name: property?.name ?? room?.name ?? "",
     area: property?.area_id == null ? "" : String(property.area_id),
     address: property?.private_address ?? "",
+    location: property?.location,
+    facilityIds: property?.facility_ids,
     reference: room === null ? "" : suggestRoomReference(room.name),
   };
 }
@@ -60,6 +67,8 @@ function propertyFields(draft: Draft): PropertyFields {
     name: draft.name.trim(),
     area_id: draft.area === "" ? null : Number(draft.area),
     private_address: draft.address.trim() || null,
+    ...(draft.location === undefined ? {} : { location: draft.location }),
+    ...(draft.facilityIds === undefined ? {} : { facility_ids: draft.facilityIds }),
   };
 }
 
@@ -148,7 +157,7 @@ function RegistrationForm({
   const [pending, setPending] = useState(false);
   const [needsLatest, setNeedsLatest] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ text: string; status: number | null } | null>(null);
+  const [failure, setFailure] = useState<{ text: string; status: number | null; canSaveBasic?: boolean } | null>(null);
   const working = useRef(false);
   const [requestIds] = useState(creationRequestIds);
   const stepHeading = useRef<HTMLHeadingElement>(null);
@@ -157,11 +166,24 @@ function RegistrationForm({
   const usesReference = context.kind === "room-new" || context.kind === "room-assign";
   const versioned = context.kind === "property-edit" || "room" in context;
   const [areaSearch, setAreaSearch] = useState("");
+  const [typedLocality, setTypedLocality] = useState(false);
   const [areaQuery, setAreaQuery] = useState("");
   const [areaLabel, setAreaLabel] = useState("");
   const [manualAddress, setManualAddress] = useState(false);
   const [addressSearch, setAddressSearch] = useState("");
   const [googleLocation, setGoogleLocation] = useState<GoogleAddressSelection | null>(null);
+  const [confirmedStreetAddress, setConfirmedStreetAddress] = useState(false);
+  const addressToSave = googleLocation && confirmedStreetAddress ? googleLocation.address : draft.address;
+  const reviewedDraft: Draft = {
+    ...draft, address: addressToSave,
+    location: googleLocation && confirmedStreetAddress
+      ? { source: "google_street_selection", google_place_id: googleLocation.placeId }
+      : draft.location,
+  };
+  const [editFacilities, setEditFacilities] = useState(false);
+  const readFacilities = useCallback((signal: AbortSignal) =>
+    editFacilities ? getAmenities(signal) : Promise.resolve([]), [editFacilities]);
+  const facilityCatalogue = useInventoryQuery(readFacilities);
   const propertyAttempt = useRef<(PropertyFields & { client_request_id: string }) | null>(null);
   const [propertyUncertain, setPropertyUncertain] = useState(false);
   useEffect(() => {
@@ -208,11 +230,32 @@ function RegistrationForm({
     }
   }
 
+  async function chooseTypedLocality() {
+    const name = areaSearch.trim();
+    if (!typedLocality || name.length < 2 || working.current) return;
+    working.current = true;
+    setPending(true);
+    setFailure(null);
+    try {
+      const area = await resolveArea(accessToken, name);
+      setDraft((current) => ({ ...current, area: String(area.area_id) }));
+      setAreaLabel(area.name);
+      setAreaSearch("");
+      setTypedLocality(false);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      working.current = false;
+      setPending(false);
+    }
+  }
+
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (googleLocation && !confirmedStreetAddress) return;
     const name = draft.name.trim();
     const reference = draft.reference.trim().toLowerCase();
-    if (context.kind !== "room-assign" && (!name || /[\x00]/.test(name + draft.address))) {
+    if (context.kind !== "room-assign" && (!name || /[\x00]/.test(name + addressToSave))) {
       setFailure({ text: "Enter a valid name and remove unsupported characters.", status: null });
       return;
     }
@@ -224,7 +267,7 @@ function RegistrationForm({
       setFailure({ text: "Select the property this room belongs to.", status: null });
       return;
     }
-    if ((context.kind === "property-edit" && Object.keys(changedPropertyFields(context.property.data, propertyFields(draft))).length === 0)
+    if ((context.kind === "property-edit" && Object.keys(changedPropertyFields(context.property.data, propertyFields(reviewedDraft))).length === 0)
       || (context.kind === "room-edit" && name === context.room.data.name)) {
       setFailure({ text: "Change at least one detail before reviewing.", status: null });
       return;
@@ -233,13 +276,13 @@ function RegistrationForm({
       if (!awaitingLocality) void save(event);
       return;
     }
-    setDraft({ ...draft, name, reference });
+    setDraft({ ...reviewedDraft, name, reference });
     setFailure(null);
     setConfirmed(false);
     setStep("review");
   }
 
-  async function save(event?: FormEvent<HTMLFormElement>) {
+  async function save(event?: FormEvent<HTMLFormElement>, basicOnly = false) {
     event?.preventDefault();
     if (working.current || needsLatest || (usesReference && !confirmed)) return;
     working.current = true;
@@ -249,7 +292,14 @@ function RegistrationForm({
     try {
       switch (context.kind) {
         case "property-new": {
-          const fields = propertyFields(draft);
+          const reviewed = propertyFields(reviewedDraft);
+          if (basicOnly && (!reviewed.name || (googleLocation && !confirmedStreetAddress))) {
+            setFailure({ text: "Review the property name and confirm the street address before saving.", status: null });
+            return;
+          }
+          const fields = basicOnly
+            ? { name: reviewed.name, area_id: reviewed.area_id, private_address: reviewed.private_address }
+            : reviewed;
           const payload = propertyAttempt.current ?? { ...fields, client_request_id: requestIds.forPayload(fields) };
           propertyAttempt.current = payload;
           const response = await createMyProperty(accessToken, payload);
@@ -285,6 +335,15 @@ function RegistrationForm({
     } catch (error: unknown) {
       if (context.kind === "property-new" && propertyAttempt.current !== null) {
         const status = errorStatus(error);
+        if (error instanceof ApiError && error.code === "property_registration_schema_outdated") {
+          propertyAttempt.current = null;
+          setPropertyUncertain(false);
+          setFailure({
+            text: "The property was not saved. This database cannot save the selected map details or facilities yet. You can save the name, private street address and locality now.",
+            status, canSaveBasic: true,
+          });
+          return;
+        }
         if (propertyUncertain || status === null || status >= 500 || status === 408) {
           setPropertyUncertain(true);
           setFailure({ text: "We could not confirm whether the property was saved. Retry the same request or check My Properties before registering it again.", status });
@@ -314,6 +373,11 @@ function RegistrationForm({
         return;
       }
       if (context.kind === "property-edit" && latest.kind === "property-edit") {
+        setGoogleLocation(null);
+        setConfirmedStreetAddress(false);
+        setAddressSearch("");
+        setAreaSearch("");
+        setAreaLabel("");
         const changes = changedPropertyFields(context.property.data, propertyFields(draft));
         const nextDraft = draftFrom(latest);
         setDraft({
@@ -321,6 +385,8 @@ function RegistrationForm({
           name: changes.name ?? nextDraft.name,
           area: changes.area_id === undefined ? nextDraft.area : changes.area_id === null ? "" : String(changes.area_id),
           address: changes.private_address === undefined ? nextDraft.address : changes.private_address ?? "",
+          location: changes.location === undefined ? nextDraft.location : changes.location,
+          facilityIds: changes.facility_ids === undefined ? nextDraft.facilityIds : changes.facility_ids,
         });
       }
       setNeedsLatest(false);
@@ -346,6 +412,9 @@ function RegistrationForm({
             : context.kind === "room-assign" ? "Property confirmed" : "Changes saved"}
         </h2>
         <p role="status">{saved.name} was saved.</p>
+        {context.kind === "property-new" && !("rentable_space_id" in saved) && (
+          <PropertyCoverPhoto key={accessToken + ":" + saved.property_id} accessToken={accessToken} property={saved} />
+        )}
         {context.kind === "room-new" && <p>You can create an advertisement now or keep this room in your inventory.</p>}
         <div className="inventory-form-actions">
           {context.kind === "property-new" && propertyId !== null && (
@@ -390,13 +459,16 @@ function RegistrationForm({
   return (
     <section className="inventory-panel inventory-registration">
       <h2 ref={stepHeading} tabIndex={-1}>{step === "details" ? "Enter details" : "Review details"}</h2>
-      {context.kind === "room-new" && <p>Register one independent room at <strong>{place}</strong>.</p>}
+      {context.kind === "room-new" && <p>Register one independent room at <strong>{place}</strong>.
+        {context.property.data.private_address && <> The room uses the property’s private address, <strong>{context.property.data.private_address}</strong>.</>}
+      </p>}
       {similar && <p>Enter a new physical room name and reference. You can prepare its advertisement after registration.</p>}
       {context.kind === "room-assign" && <p>Choose where <strong>{draft.name}</strong> belongs. Its existing listing and history stay linked.</p>}
       {message !== null && <p className="inventory-feedback" role="status">{message}</p>}
       {failure !== null && (
         <div className="inventory-feedback inventory-feedback-error">
           <p role="alert">{failure.text}</p>
+          {failure.canSaveBasic && <button className="secondary-button" type="button" disabled={pending} onClick={() => void save(undefined, true)}>Save basic property</button>}
           {failure.status === 401 && <button type="button" className="secondary-button" onClick={onSignOut}>Sign in again</button>}
           {propertyUncertain && failure.status !== 401 && <button className="primary-button" type="button" disabled={pending} onClick={() => void save()}>Retry same property</button>}
           {versioned && (needsLatest || failure.status === 409) && (
@@ -426,8 +498,10 @@ function RegistrationForm({
                       <>
                         <GoogleAddressSearch value={addressSearch} includeAddressComponents onChange={setAddressSearch} onResultSelected={(result) => {
                           setGoogleLocation(result);
+                          setConfirmedStreetAddress(false);
                           setAreaLabel("");
-                          setDraft((current) => ({ ...current, address: result.address, area: "" }));
+                          setDraft((current) => ({ ...current, area: "" }));
+                          setTypedLocality(false);
                           setAreaSearch(result.suburb || result.city || "");
                         }} />
                         {googleLocation ? (
@@ -435,10 +509,16 @@ function RegistrationForm({
                             <p><strong>{googleLocation.address}</strong></p>
                             <p>{[googleLocation.suburb, googleLocation.city, googleLocation.postalCode].filter(Boolean).join(" · ")}</p>
                             <RoomMap point={googleLocation} label="Private property location preview" />
+                            <label className="inventory-confirmation">
+                              <input type="checkbox" required checked={confirmedStreetAddress} onChange={(event) => setConfirmedStreetAddress(event.target.checked)} />
+                              I confirm this is the property’s exact street address and I could provide it without Maps.
+                            </label>
                           </>
                         ) : draft.address && <p>Saved private address: <strong>{draft.address}</strong></p>}
                         <button className="secondary-button" type="button" onClick={() => {
+                          if (googleLocation && confirmedStreetAddress) setDraft((current) => ({ ...current, address: googleLocation.address }));
                           setGoogleLocation(null);
+                          setConfirmedStreetAddress(false);
                           setAreaSearch("");
                           setManualAddress(true);
                         }}>Enter address manually</button>
@@ -448,44 +528,72 @@ function RegistrationForm({
                       <>
                         <label>Private property address (optional)
                           <input autoComplete="street-address" maxLength={255} value={draft.address} onChange={(event) => {
-                            setDraft((current) => ({ ...current, address: event.target.value }));
+                            setDraft((current) => ({ ...current, address: event.target.value, location: { source: "manual" } }));
                           }} />
                         </label>
                         <button className="secondary-button" type="button" onClick={() => setManualAddress(false)}>Use map search</button>
                       </>
                     )}
-                    <p className="landlord-form-hint">Your street address stays private. Only the registered locality can be suggested for an advertisement.</p>
-                    {(manualAddress || (googleLocation && !draft.area)) && (
-                      <div>
+                    <details onToggle={(event) => { if (event.currentTarget.open) setEditFacilities(true); }}>
+                      <summary>Property facilities (optional)</summary>
+                      {facilityCatalogue.result.status === "loading" && <p role="status">Loading facilities…</p>}
+                      {facilityCatalogue.result.status === "error" && <button type="button" onClick={facilityCatalogue.retry}>Retry loading facilities</button>}
+                      {facilityCatalogue.result.status === "success" && facilityCatalogue.result.data.map((facility) => (
+                        <label className="inventory-confirmation" key={facility.amenity_id}>
+                          <input type="checkbox" checked={draft.facilityIds?.includes(facility.amenity_id) ?? false}
+                            onChange={(event) => {
+                              const checked = event.target.checked;
+                              setDraft((current) => {
+                                const ids = new Set(current.facilityIds ?? []);
+                                if (checked) ids.add(facility.amenity_id);
+                                else ids.delete(facility.amenity_id);
+                                return { ...current, facilityIds: [...ids].sort((a, b) => a - b) };
+                              });
+                            }} />
+                          {facility.name}
+                        </label>
+                      ))}
+                    </details>
+                    <p className="landlord-form-hint">Your street address stays private. Ads can reuse the registered locality. The map pin and Google address components are only used for this preview.</p>
+                    <div>
                         <label htmlFor="property-area-search">Locality (optional)</label>
-                        <input id="property-area-search" type="search" value={areaSearch}
-                          onChange={(event) => setAreaSearch(event.target.value)} aria-describedby="property-area-selection"
-                          placeholder="Search by suburb or city" />
+                        <input id="property-area-search" type="search" maxLength={150} value={areaSearch}
+                          onChange={(event) => {
+                            setTypedLocality(true);
+                            setAreaSearch(event.target.value);
+                          }} aria-describedby="property-area-selection" placeholder="Search by suburb or city" />
                         {areaSearch.trim().length >= 2 && areaSearch.trim() === areaQuery && (
                           <>
                             {areas.result.status === "loading" && <p role="status">Looking up locality…</p>}
                             {areas.result.status === "error" && (
                               <p role="status">Localities are unavailable. <button type="button" onClick={areas.retry}>Try again</button></p>
                             )}
-                            {areas.result.status === "success" && areaItems.length === 0 && <p>No matching locality. You can save the address and add a locality later.</p>}
+                            {areas.result.status === "success" && areaItems.length === 0 &&
+                              <p>No matching locality. Enter the suburb or city you want renters to see.</p>}
                             <div className="workspace-area-options" aria-label="Matching areas">
                               {areaItems.map((area) => (
                                 <button key={area.area_id} className="secondary-button" type="button" onClick={() => {
                                   setDraft((current) => ({ ...current, area: String(area.area_id) }));
                                   setAreaLabel(area.name);
                                   setAreaSearch("");
+                                  setTypedLocality(false);
                                   document.getElementById("property-area-search")?.focus();
                                 }}>{area.name}</button>
                               ))}
                             </div>
+                            {typedLocality && areas.result.status === "success"
+                              && !areaItems.some(({ name }) => name.toLocaleLowerCase("en-ZA") === areaQuery.toLocaleLowerCase("en-ZA")) && (
+                                <button className="secondary-button" type="button" onClick={() => void chooseTypedLocality()}>
+                                  Use {areaQuery} as public locality
+                                </button>
+                            )}
                           </>
                         )}
-                      </div>
-                    )}
+                    </div>
                     <p id="property-area-selection" role="status">
                       {draft.area ? "Public locality: " + (areaLabel || "Previously selected area") : "No public locality selected"}
                     </p>
-                    {manualAddress && draft.area && <button type="button" className="secondary-button" onClick={() => {
+                    {draft.area && <button type="button" className="secondary-button" onClick={() => {
                       setDraft((current) => ({ ...current, area: "" }));
                       setAreaLabel("");
                     }}>Clear locality</button>}
@@ -525,7 +633,8 @@ function RegistrationForm({
             </>
           )}
           <div className="inventory-form-actions">
-            <button className="primary-button" type="submit" disabled={needsLatest || awaitingLocality || (step === "review" && usesReference && !confirmed)}>
+            <button className="primary-button" type="submit" disabled={needsLatest || awaitingLocality || (step === "details" && googleLocation !== null && !confirmedStreetAddress)
+                || (step === "review" && usesReference && !confirmed)}>
               {pending ? "Please wait…" : step === "details" && context.kind !== "property-new" ? "Review details" : saveLabel}
             </button>
             {step === "review" && (

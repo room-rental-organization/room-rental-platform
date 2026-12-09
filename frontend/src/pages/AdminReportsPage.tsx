@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
+
 import {
   addReportNote,
   assignReportToSelf,
@@ -98,6 +100,10 @@ export default function AdminReportsPage({
   onOpenLeadDisputes,
   onSignOut,
 }: AdminReportsPageProps) {
+  const { permissions, confirmAction } = useAdminWorkspace();
+  const canManage = permissions.includes("reports.manage");
+  const canResolve = permissions.includes("reports.resolve");
+  const [reload, setReload] = useState(0);
   const [reports, setReports] = useState<ReportResponse[]>([]);
   const [statusFilter, setStatusFilter] = useState<ReportStatus | "all">(
     "open",
@@ -107,6 +113,11 @@ export default function AdminReportsPage({
     ReportPriority | "all"
   >("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [targetFilter, setTargetFilter] = useState("all");
+  const visibleReports = reports.filter((report) => targetFilter === "all"
+    || (targetFilter === "listing" && report.listing_id !== null && report.lead_id === null)
+    || (targetFilter === "lead" && report.lead_id !== null)
+    || (targetFilter === "account" && report.target_user_id !== null));
   const [appliedSearch, setAppliedSearch] = useState("");
   const [historyByReport, setHistoryByReport] = useState<
     Record<number, ReportHistoryRecord[]>
@@ -156,7 +167,7 @@ export default function AdminReportsPage({
     return () => {
       active = false;
     };
-  }, [accessToken, appliedSearch, priorityFilter, reasonFilter, statusFilter]);
+  }, [accessToken, appliedSearch, priorityFilter, reasonFilter, statusFilter, reload]);
 
   async function runAction(
     reportId: number,
@@ -228,7 +239,7 @@ export default function AdminReportsPage({
     const note = notes[report.report_id] ?? "";
     const historyIsExpanded = expandedHistory.includes(report.report_id);
     const history = historyByReport[report.report_id];
-    const isBusy = busyReportId === report.report_id;
+    const isBusy = busyReportId !== null;
 
     return (
       <li
@@ -259,6 +270,7 @@ export default function AdminReportsPage({
           </span>
         </div>
 
+        <details className="admin-context"><summary>Review report</summary><div className="admin-context-inner">
         <dl
           style={{
             display: "grid",
@@ -294,7 +306,7 @@ export default function AdminReportsPage({
         <p style={{ lineHeight: 1.6, margin: 0 }}>
           {report.details ?? "No additional details provided."}
         </p>
-        {report.lead_id !== null && (
+        {report.lead_id !== null && permissions.includes("disputes.read") && (
           <button
             className="secondary-button"
             onClick={onOpenLeadDisputes}
@@ -316,7 +328,7 @@ export default function AdminReportsPage({
           </p>
         )}
 
-        {report.status === "under_review" && (
+        {report.status === "under_review" && (canManage || canResolve) && (
           <label
             style={{
               color: "#344852",
@@ -349,7 +361,7 @@ export default function AdminReportsPage({
             gap: 8,
           }}
         >
-          {report.status === "open" && report.admin_id === null && (
+          {canManage && report.status === "open" && report.admin_id === null && (
             <button
               className="primary-button"
               disabled={isBusy}
@@ -368,7 +380,7 @@ export default function AdminReportsPage({
           )}
           {report.status === "under_review" && (
             <>
-              <label style={{ alignItems: "center", display: "flex", gap: 8 }}>
+              {canManage && <label className="admin-priority-control">
                 Priority
                 <select
                   onChange={(event) =>
@@ -407,8 +419,8 @@ export default function AdminReportsPage({
                 >
                   Update priority
                 </button>
-              </label>
-              <button
+              </label>}
+              {canManage && <button
                 className="secondary-button"
                 disabled={isBusy || note.trim().length === 0}
                 onClick={() =>
@@ -426,13 +438,13 @@ export default function AdminReportsPage({
                 type="button"
               >
                 Add internal note
-              </button>
-              <button
+              </button>}
+              {canResolve && <button
                 className="primary-button"
                 disabled={isBusy || note.trim().length === 0}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    window.confirm(
+                    await confirmAction(
                       `Resolve report #${report.report_id}? This will not resolve an associated lead dispute.`,
                     )
                   ) {
@@ -452,13 +464,13 @@ export default function AdminReportsPage({
                 type="button"
               >
                 Resolve
-              </button>
-              <button
+              </button>}
+              {canResolve && <button
                 className="secondary-button"
                 disabled={isBusy || !note.trim()}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    window.confirm(
+                    await confirmAction(
                       `Dismiss report #${report.report_id}? This will not resolve an associated lead dispute.`,
                     )
                   ) {
@@ -475,13 +487,13 @@ export default function AdminReportsPage({
                 type="button"
               >
                 Dismiss
-              </button>
-              <button
+              </button>}
+              {canManage && <button
                 className="secondary-button"
                 disabled={isBusy || note.trim().length === 0}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    window.confirm(
+                    await confirmAction(
                       `Escalate report #${report.report_id} as urgent?`,
                     )
                   ) {
@@ -500,7 +512,7 @@ export default function AdminReportsPage({
                 type="button"
               >
                 Escalate
-              </button>
+              </button>}
             </>
           )}
           <button
@@ -539,6 +551,7 @@ export default function AdminReportsPage({
             )}
           </section>
         )}
+        </div></details>
       </li>
     );
   }
@@ -711,9 +724,9 @@ export default function AdminReportsPage({
         </form>
 
         {errorMessage !== null && (
-          <p className="message message-error" role="alert">
-            {errorMessage}
-          </p>
+          <div className="message message-error" role="alert"><p>{errorMessage}</p>
+            <button className="secondary-button" type="button" onClick={() => setReload((count) => count + 1)}>Reload reports</button>
+          </div>
         )}
         {notice !== null && (
           <p className="message message-success" role="status">
@@ -721,14 +734,20 @@ export default function AdminReportsPage({
           </p>
         )}
         {isLoading && <p role="status">Loading report queue...</p>}
-        {!isLoading && reports.length === 0 && (
+        {!isLoading && errorMessage === null && visibleReports.length === 0 && (
           <p>No reports match this filter.</p>
         )}
+        <label className="workspace-filter">Target in loaded reports
+          <select value={targetFilter} onChange={(event) => setTargetFilter(event.target.value)}>
+            <option value="all">All targets</option><option value="listing">Listings</option>
+            <option value="lead">Rental leads</option><option value="account">Accounts</option>
+          </select>
+        </label>
         <ol
           aria-label="Admin report queue"
           style={{ display: "grid", gap: 14, listStyle: "none", padding: 0 }}
         >
-          {reports.map(renderReport)}
+          {visibleReports.map(renderReport)}
         </ol>
       </section>
     </main>

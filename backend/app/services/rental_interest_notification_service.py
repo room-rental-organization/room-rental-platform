@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
+from app.repositories.listing_repository import ListingRepository
 from app.core.whatsapp_privacy import (
     decrypt_phone_number,
     redact_phone_numbers,
@@ -781,6 +782,10 @@ class NotificationService:
             or listing.status != "active"
             or listing.availability_status != "available"
             or not self._listing_is_approved(listing.listing_id)
+        ):
+            return False
+        if get_settings().strict_publication_enabled and not ListingRepository(self._db).strict_publication_allows_opening(
+            listing.listing_id, vacancy.availability_date, self._now(),
         ):
             return False
         if (

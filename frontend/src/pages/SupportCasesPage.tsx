@@ -1,201 +1,163 @@
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
   createSupportCase,
   getMySupportCases,
   type SupportCaseCategory,
-  type SupportCaseRecord,
-  type UserProfile,
+  type SupportCaseStatus,
 } from "../api";
+import { useInventoryQuery } from "./useInventoryQuery";
+import "./SupportCasesPage.css";
 
 type SupportCasesPageProps = {
   accessToken: string;
-  profile: UserProfile;
   onBack: () => void;
 };
 
-const categories: Array<{ value: SupportCaseCategory; label: string }> = [
-  { value: "account_assistance", label: "Account assistance" },
-  { value: "listing_assistance", label: "Listing assistance" },
-  { value: "verification_problem", label: "Verification problem" },
-  {
-    value: "payment_subscription_dispute",
-    label: "Payment or subscription assistance",
-  },
-  { value: "technical_support", label: "Technical support" },
-  { value: "other", label: "Other" },
-];
+const categories: Record<SupportCaseCategory, string> = {
+  account_assistance: "Account assistance",
+  listing_assistance: "Listing assistance",
+  verification_problem: "Verification problem",
+  payment_subscription_dispute: "Payment or subscription assistance",
+  technical_support: "Technical support",
+  other: "Other",
+};
 
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : "Support cases are temporarily unavailable.";
-}
+const statuses: Record<SupportCaseStatus, string> = {
+  open: "Open",
+  in_progress: "In progress",
+  waiting_on_user: "Waiting for your reply",
+  resolved: "Resolved",
+  closed: "Closed",
+};
+
+const updatedDate = new Intl.DateTimeFormat("en-ZA", {
+  dateStyle: "medium", timeStyle: "short",
+});
 
 function formatDate(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? "Date unavailable"
-    : new Intl.DateTimeFormat("en-ZA", {
-        dateStyle: "medium",
-        timeStyle: "short",
-      }).format(date);
+  return Number.isNaN(date.getTime()) ? "Date unavailable" : updatedDate.format(date);
 }
 
-export default function SupportCasesPage({
-  accessToken,
-  profile,
-  onBack,
-}: SupportCasesPageProps) {
-  const [cases, setCases] = useState<SupportCaseRecord[]>([]);
-  const [category, setCategory] =
-    useState<SupportCaseCategory>("account_assistance");
+export default function SupportCasesPage({ accessToken, onBack }: SupportCasesPageProps) {
+  const readHistory = useCallback((signal: AbortSignal) => getMySupportCases(accessToken, signal), [accessToken]);
+  const history = useInventoryQuery(readHistory);
+  const [category, setCategory] = useState<SupportCaseCategory>("account_assistance");
   const [subject, setSubject] = useState("");
   const [details, setDetails] = useState("");
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [submitError, setSubmitError] = useState("");
+  const [notice, setNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submission = useRef<AbortController | null>(null);
+  useEffect(() => () => submission.current?.abort(), []);
 
-  async function loadCases(): Promise<void> {
-    try {
-      setCases(await getMySupportCases(accessToken));
-      setErrorMessage(null);
-    } catch (error: unknown) {
-      setErrorMessage(getErrorMessage(error));
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadCases();
-  }, [accessToken]);
-
-  async function submitCase(
-    event: FormEvent<HTMLFormElement>,
-  ): Promise<void> {
+  async function submitCase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submission.current) return;
+
+    const subjectText = subject.trim();
+    const detailsText = details.trim();
+    setNotice("");
+    if (subjectText.length < 4 || detailsText.length < 10) {
+      setSubmitError("Enter a subject of at least 4 characters and a description of at least 10 characters.");
+      return;
+    }
+
+    const controller = new AbortController();
+    submission.current = controller;
     setIsSubmitting(true);
-    setErrorMessage(null);
-    setNotice(null);
+    setSubmitError("");
     try {
-      await createSupportCase(accessToken, { category, subject, details });
+      await createSupportCase(accessToken, { category, subject: subjectText, details: detailsText }, controller.signal);
+      if (controller.signal.aborted) return;
       setSubject("");
       setDetails("");
       setNotice("Your support request has been submitted.");
-      await loadCases();
-    } catch (error: unknown) {
-      setErrorMessage(getErrorMessage(error));
+      history.retry();
+    } catch (error) {
+      if (!controller.signal.aborted) setSubmitError(error instanceof Error ? error.message : "Your request could not be submitted. Please try again.");
     } finally {
-      setIsSubmitting(false);
+      submission.current = null;
+      if (!controller.signal.aborted) setIsSubmitting(false);
     }
   }
 
   return (
-    <main className="page-shell">
-      <section className="admin-accounts-page">
-        <header className="admin-accounts-header">
-          <div>
-            <p className="eyebrow">ROOM RENTALS · HELP</p>
-            <h1>Support requests</h1>
-            <p>Hi {profile.full_name}, send an assistance request or check its progress.</p>
-          </div>
-          <button className="secondary-button" onClick={onBack} type="button">
-            Back to dashboard
-          </button>
-        </header>
+    <section className="support-page" aria-labelledby="support-page-title">
+      <header className="workspace-heading">
+        <div>
+          <h1 id="support-page-title">Support requests</h1>
+          <p>Get help with your account, listings, or verification.</p>
+        </div>
+        <button className="secondary-button" onClick={onBack} type="button">Back to dashboard</button>
+      </header>
 
-        <p>
-          To report suspicious users, harassment, misleading listings or payment
-          requests, use the separate <strong>Report an issue</strong> workflow.
-          Support requests do not replace safety reports.
-        </p>
-        {errorMessage !== null && (
-          <p className="message message-error" role="alert">{errorMessage}</p>
-        )}
-        {notice !== null && (
-          <p className="message message-success" role="status">{notice}</p>
-        )}
+      <p className="support-safety">
+        Use <strong>Report an issue</strong> for suspicious users, harassment, misleading listings, or suspicious payment requests.
+      </p>
 
-        <form className="admin-user-card" onSubmit={(event) => void submitCase(event)}>
-          <h2>Request help</h2>
-          <label>
+      <form className="workspace-card support-panel" aria-labelledby="request-help-title" onSubmit={(event) => void submitCase(event)}>
+        <h2 id="request-help-title">Request help</h2>
+        <div className="support-form-fields">
+          <label className="support-field">
             Topic
-            <select
-              onChange={(event) =>
-                setCategory(
-                  categories.find(
-                    (option) => option.value === event.target.value,
-                  )?.value ?? "other",
-                )
-              }
-              value={category}
-            >
-              {categories.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
+            <select value={category} disabled={isSubmitting}
+              onChange={(event) => setCategory(event.currentTarget.value as SupportCaseCategory)}>
+              {Object.entries(categories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          <label>
+          <label className="support-field">
             Subject
-            <input
-              maxLength={160}
-              minLength={4}
-              onChange={(event) => setSubject(event.target.value)}
-              required
-              value={subject}
-            />
+            <input name="subject" maxLength={160} minLength={4} required disabled={isSubmitting}
+              value={subject} onChange={(event) => setSubject(event.currentTarget.value)} />
           </label>
-          <label>
+          <label className="support-field support-field-details">
             What do you need help with?
-            <textarea
-              maxLength={5000}
-              minLength={10}
-              onChange={(event) => setDetails(event.target.value)}
-              required
-              rows={5}
-              value={details}
-            />
+            <textarea name="details" maxLength={5000} minLength={10} required rows={5} disabled={isSubmitting}
+              value={details} onChange={(event) => setDetails(event.currentTarget.value)} />
           </label>
-          <button className="primary-button" disabled={isSubmitting} type="submit">
-            {isSubmitting ? "Submitting…" : "Submit support request"}
-          </button>
-        </form>
+        </div>
+        {submitError && <p className="message message-error" role="alert">{submitError}</p>}
+        {notice && <p className="message message-success" role="status">{notice}</p>}
+        <button className="primary-button support-submit" disabled={isSubmitting} type="submit">
+          {isSubmitting ? "Submitting…" : "Submit support request"}
+        </button>
+      </form>
 
-        <section aria-labelledby="my-support-cases">
-          <h2 id="my-support-cases">Your requests</h2>
-          {isLoading ? (
-            <p role="status">Loading your support requests…</p>
-          ) : cases.length === 0 ? (
-            <p>You have not submitted a support request.</p>
-          ) : (
-            <div className="admin-user-list">
-              {cases.map((supportCase) => (
-                <article className="admin-user-card" key={supportCase.case_id}>
-                  <div>
-                    <strong>#{supportCase.case_id} · {supportCase.subject}</strong>
-                    <p>
-                      {categories.find((option) => option.value === supportCase.category)?.label}
-                      {" · "}
-                      {supportCase.status.replaceAll("_", " ")}
-                      {" · Updated "}
-                      {formatDate(supportCase.updated_at)}
-                    </p>
-                    <p>{supportCase.details}</p>
-                    {supportCase.resolution_note !== null && (
-                      <p><strong>Resolution:</strong> {supportCase.resolution_note}</p>
-                    )}
+      <section className="workspace-card support-panel" aria-labelledby="my-support-cases">
+        <h2 id="my-support-cases">Your requests</h2>
+        {history.result.status === "loading" ? (
+          <p role="status">Loading your support requests…</p>
+        ) : history.result.status === "error" ? (
+          <div className="support-history-error">
+            <p role="alert">Your support requests could not be loaded.</p>
+            <button className="secondary-button" type="button" onClick={history.retry}>Retry requests</button>
+          </div>
+        ) : history.result.data.length === 0 ? (
+          <p className="support-empty">You have not submitted a support request yet.</p>
+        ) : (
+          <ul className="support-case-list">
+            {history.result.data.map((supportCase) => (
+              <li key={supportCase.case_id}>
+                <article>
+                  <div className="support-case-heading">
+                    <h3>{supportCase.subject}</h3>
+                    <span className="support-case-status">{statuses[supportCase.status]}</span>
                   </div>
+                  <p className="support-case-context">
+                    #{supportCase.case_id} · {categories[supportCase.category]} · Updated {formatDate(supportCase.updated_at)}
+                  </p>
+                  <p className="support-case-details">{supportCase.details}</p>
+                  {supportCase.resolution_note !== null && (
+                    <p className="support-case-details"><strong>Resolution:</strong> {supportCase.resolution_note}</p>
+                  )}
                 </article>
-              ))}
-            </div>
-          )}
-        </section>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
-    </main>
+    </section>
   );
 }

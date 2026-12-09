@@ -73,6 +73,56 @@ function isListing(value: unknown): value is Listing {
   );
 }
 
+type CataloguePage = { items: Listing[]; cursor: string | null; hasMore: boolean; serverFiltered: boolean };
+type CatalogueResults = CataloguePage & { received: number };
+
+const EMPTY_LISTINGS: Listing[] = [];
+
+function publishedCoordinates(listing: Listing): MapCoordinates | undefined {
+  const { approximate_latitude: latitude, approximate_longitude: longitude } = listing;
+  if (typeof latitude === "number" && Number.isFinite(latitude)
+    && typeof longitude === "number" && Number.isFinite(longitude)) {
+    return { latitude, longitude };
+  }
+  return undefined;
+}
+
+async function readCatalogue(params: URLSearchParams, search: string, signal: AbortSignal, legacyOnly = false): Promise<CataloguePage> {
+  if (!legacyOnly) {
+    const query = new URLSearchParams(params);
+    query.delete("offset");
+    const filters = getFiltersFromSearch(search);
+    const sort = new URLSearchParams(search).get("sort");
+    if (sort === "rent_asc" || sort === "rent_desc") query.set("sort", sort);
+    if (!query.has("radius_km") && filters.location.trim()) query.set("locality", filters.location.trim());
+    if (filters.roomType) query.set("room_type", filters.roomType);
+    if (filters.minimumRent) query.set("min_rent", filters.minimumRent);
+    if (filters.maximumRent) query.set("max_rent", filters.maximumRent);
+    for (const amenity of filters.amenities) query.append("amenities", amenity);
+    const availableBy = getAvailabilityDateFromSearch(search);
+    if (availableBy) query.set("available_by", availableBy);
+    const response = await fetch(buildApiUrl("/api/v1/listings/search?" + query), { signal });
+    if (response.ok) {
+      const payload: unknown = await response.json();
+      if (payload && typeof payload === "object" && "items" in payload && Array.isArray(payload.items)
+        && payload.items.every(isListing) && "has_more" in payload && typeof payload.has_more === "boolean"
+        && "next_cursor" in payload && (payload.next_cursor === null || typeof payload.next_cursor === "string")
+        && payload.has_more === Boolean(payload.next_cursor)) {
+        return { items: payload.items, cursor: payload.next_cursor, hasMore: payload.has_more, serverFiltered: true };
+      }
+      if (!Array.isArray(payload)) throw new Error("The catalogue response has an unexpected format.");
+    } else if (response.status !== 404 && response.status !== 405) {
+      throw new Error("Room search is temporarily unavailable. Check your filters or try again.");
+    }
+  }
+  params.delete("cursor");
+  const legacy = await fetch(buildApiUrl("/api/v1/listings?" + params), { signal });
+  if (!legacy.ok) throw new Error("Rooms could not be loaded.");
+  const values: unknown = await legacy.json();
+  if (!Array.isArray(values) || !values.every(isListing)) throw new Error("The listings response has an unexpected format.");
+  return { items: values, cursor: null, hasMore: legacy.headers.get("X-Has-More") === "true", serverFiltered: false };
+}
+
 function isArea(value: unknown): value is Area {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -148,8 +198,8 @@ export default function ListingsPage({
   sessionRestoreError,
   locationSearch = "",
 }: ListingsPageProps) {
-  const [baseListings, setBaseListings] = useState<Listing[]>([]);
-  const [radiusListings, setRadiusListings] = useState<Listing[]>([]);
+  const [basePage, setBasePage] = useState<CatalogueResults | null>(null);
+  const [radiusPage, setRadiusPage] = useState<CatalogueResults | null>(null);
   const [resultsView, setResultsView] = useState<"list" | "map">("list");
   const [areas, setAreas] = useState<Area[]>([]);
   const [showOptions, setShowOptions] = useState(false);
@@ -165,7 +215,9 @@ export default function ListingsPage({
   const [searchCenter, setSearchCenter] =
     useState<GoogleAddressSelection | null>(null);
   const [radius, setRadius] = useState<5 | 10>(5);
-  const listings = searchCenter === null ? baseListings : radiusListings;
+  const currentPage = searchCenter === null ? basePage : radiusPage;
+  const listings = currentPage?.items ?? EMPTY_LISTINGS;
+  const hasMoreListings = currentPage?.hasMore ?? false;
   const [isSearchingRadius, setIsSearchingRadius] = useState(false);
   const [radiusSearchRetryKey, setRadiusSearchRetryKey] = useState(0);
   const [radiusSearchError, setRadiusSearchError] = useState<string | null>(
@@ -181,10 +233,6 @@ export default function ListingsPage({
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [hasMoreListings, setHasMoreListings] = useState(false);
-  const [nextListingsOffset, setNextListingsOffset] = useState(0);
-  const [baseListingsHasMore, setBaseListingsHasMore] = useState(false);
-  const [baseListingsOffset, setBaseListingsOffset] = useState(0);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [auxiliaryError, setAuxiliaryError] = useState(false);
@@ -233,43 +281,11 @@ export default function ListingsPage({
     setError(null);
 
     try {
-      const listingsResponse = await fetch(
-        buildApiUrl("/api/v1/listings?limit=" + LISTINGS_PAGE_SIZE + "&offset=0"), { signal },
-      );
-      if (!listingsResponse.ok) throw new Error("Listings request failed with status " + listingsResponse.status);
-      const listingsPayload: unknown = await listingsResponse.json();
+      const page = await readCatalogue(new URLSearchParams({ limit: String(LISTINGS_PAGE_SIZE), offset: "0" }), locationSearch, signal);
       if (signal.aborted) return;
-      if (!Array.isArray(listingsPayload) || !listingsPayload.every(isListing)) {
-        throw new Error("The listings response has an unexpected format.");
-      }
-      setBaseListings(listingsPayload);
-      setNextListingsOffset(listingsPayload.length);
-      const baseHasMore =
-        listingsResponse.headers.get("X-Has-More") === "true";
-      setBaseListingsHasMore(baseHasMore);
-      setBaseListingsOffset(listingsPayload.length);
-      setHasMoreListings(baseHasMore);
+      setBasePage({ ...page, received: page.items.length });
       setLoadMoreError(null);
-      setListingMapLocations(
-        new Map(
-          listingsPayload.flatMap((listing) =>
-            typeof listing.approximate_latitude === "number" &&
-            Number.isFinite(listing.approximate_latitude) &&
-            typeof listing.approximate_longitude === "number" &&
-            Number.isFinite(listing.approximate_longitude)
-              ? [
-                  [
-                    listing.listing_id,
-                    {
-                      latitude: listing.approximate_latitude,
-                      longitude: listing.approximate_longitude,
-                    },
-                  ] as const,
-                ]
-              : [],
-          ),
-        ),
-      );
+      setListingMapLocations(new Map());
       setMapLocationError(null);
     } catch (requestError) {
       if (signal.aborted) {
@@ -286,16 +302,16 @@ export default function ListingsPage({
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [locationSearch]);
 
   const loadMoreListings = useCallback(async () => {
-    if (pageLoad.current !== null || isLoadingMore || isSearchingRadius || !hasMoreListings) {
+    if (pageLoad.current !== null || isLoading || isSearchingRadius || !currentPage?.hasMore) {
       return;
     }
 
     const params = new URLSearchParams({
       limit: String(LISTINGS_PAGE_SIZE),
-      offset: String(nextListingsOffset),
+      offset: String(currentPage.received),
     });
     if (searchCenter !== null) {
       params.set("latitude", String(searchCenter.latitude));
@@ -307,51 +323,17 @@ export default function ListingsPage({
     setIsLoadingMore(true);
     setLoadMoreError(null);
     try {
-      const response = await fetch(
-        buildApiUrl(`/api/v1/listings?${params.toString()}`), { signal: controller.signal },
-      );
-      if (!response.ok) {
-        throw new Error(`Listings request failed with status ${response.status}`);
-      }
-      const payload: unknown = await response.json();
-      if (!Array.isArray(payload) || !payload.every(isListing)) {
-        throw new Error("The listings response has an unexpected format.");
-      }
+      if (currentPage.cursor) params.set("cursor", currentPage.cursor);
+      const page = await readCatalogue(params, locationSearch, controller.signal, !currentPage.serverFiltered);
       if (controller.signal.aborted) return;
-      const setPageListings = searchCenter === null ? setBaseListings : setRadiusListings;
-      setPageListings((current) => {
-        const existingIds = new Set(
-          current.map((listing) => listing.listing_id),
-        );
-        return [
-          ...current,
-          ...payload.filter((listing) => !existingIds.has(listing.listing_id)),
-        ];
-      });
-      setNextListingsOffset((offset) => offset + payload.length);
-      const hasMore = response.headers.get("X-Has-More") === "true";
-      if (searchCenter === null) {
-        setBaseListingsOffset((offset) => offset + payload.length);
-        setBaseListingsHasMore(hasMore);
-      }
-      if (searchCenter !== null) {
-        setListingMapLocations((current) => {
-          const next = new Map(current);
-          for (const listing of payload) {
-            if (
-              typeof listing.approximate_latitude === "number" &&
-              typeof listing.approximate_longitude === "number"
-            ) {
-              next.set(listing.listing_id, {
-                latitude: listing.approximate_latitude,
-                longitude: listing.approximate_longitude,
-              });
-            }
-          }
-          return next;
-        });
-      }
-      setHasMoreListings(hasMore);
+      const existingIds = new Set(currentPage.items.map((listing) => listing.listing_id));
+      const next = {
+        ...page,
+        items: [...currentPage.items, ...page.items.filter((listing) => !existingIds.has(listing.listing_id))],
+        received: currentPage.received + page.items.length,
+      };
+      const savePage = searchCenter === null ? setBasePage : setRadiusPage;
+      savePage(next);
     } catch (requestError: unknown) {
       if (controller.signal.aborted) return;
       setLoadMoreError(
@@ -365,14 +347,7 @@ export default function ListingsPage({
         setIsLoadingMore(false);
       }
     }
-  }, [
-    hasMoreListings,
-    isLoadingMore,
-    isSearchingRadius,
-    nextListingsOffset,
-    radius,
-    searchCenter,
-  ]);
+  }, [currentPage, isLoading, isSearchingRadius, locationSearch, radius, searchCenter]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -401,7 +376,7 @@ export default function ListingsPage({
     setIsLoadingMore(false);
     setLoadMoreError(null);
     return () => pageLoad.current?.abort();
-  }, [searchCenter, radius, reloadKey]);
+  }, [searchCenter, radius, reloadKey, locationSearch]);
 
   useEffect(() => {
     if (committedHere.current === locationSearch) {
@@ -415,11 +390,9 @@ export default function ListingsPage({
 
   useEffect(() => {
     if (searchCenter === null) {
-      setRadiusListings([]);
+      setRadiusPage(null);
       setIsSearchingRadius(false);
       setRadiusSearchError(null);
-      setHasMoreListings(baseListingsHasMore);
-      setNextListingsOffset(baseListingsOffset);
       return;
     }
 
@@ -431,57 +404,15 @@ export default function ListingsPage({
       limit: String(LISTINGS_PAGE_SIZE),
       offset: "0",
     });
-    setRadiusListings([]);
+    setRadiusPage(null);
     setIsSearchingRadius(true);
     setRadiusSearchError(null);
-    setHasMoreListings(false);
-    setNextListingsOffset(0);
 
     async function searchWithinRadius(): Promise<void> {
       try {
-        const response = await fetch(
-          buildApiUrl(`/api/v1/listings?${params.toString()}`),
-          { signal: controller.signal },
-        );
-        if (!response.ok) {
-          const errorPayload: unknown = await response.json();
-          const detail =
-            typeof errorPayload === "object" &&
-            errorPayload !== null &&
-            "detail" in errorPayload &&
-            typeof errorPayload.detail === "string"
-              ? errorPayload.detail
-              : `Radius search failed with status ${response.status}.`;
-          throw new Error(detail);
-        }
-
-        const payload: unknown = await response.json();
-        if (!Array.isArray(payload) || !payload.every(isListing)) {
-          throw new Error("The radius search response has an unexpected format.");
-        }
-        if (controller.signal.aborted) {
-          return;
-        }
-        setRadiusListings(payload);
-        setHasMoreListings(response.headers.get("X-Has-More") === "true");
-        setNextListingsOffset(payload.length);
-        setListingMapLocations((current) => {
-          const next = new Map(current);
-          for (const listing of payload) {
-            if (
-              typeof listing.approximate_latitude === "number" &&
-              Number.isFinite(listing.approximate_latitude) &&
-              typeof listing.approximate_longitude === "number" &&
-              Number.isFinite(listing.approximate_longitude)
-            ) {
-              next.set(listing.listing_id, {
-                latitude: listing.approximate_latitude,
-                longitude: listing.approximate_longitude,
-              });
-            }
-          }
-          return next;
-        });
+        const page = await readCatalogue(params, locationSearch, controller.signal);
+        if (controller.signal.aborted) return;
+        setRadiusPage({ ...page, received: page.items.length });
       } catch (searchError: unknown) {
         if (!controller.signal.aborted) {
           setRadiusSearchError(
@@ -489,7 +420,6 @@ export default function ListingsPage({
               ? searchError.message
               : "Radius search could not be completed.",
           );
-          setHasMoreListings(false);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -500,19 +430,15 @@ export default function ListingsPage({
 
     void searchWithinRadius();
     return () => controller.abort();
-  }, [
-    baseListingsHasMore,
-    baseListingsOffset,
-    radius,
-    radiusSearchRetryKey,
-    searchCenter,
-  ]);
+  }, [locationSearch, radius, radiusSearchRetryKey, searchCenter]);
 
   useEffect(() => {
     mapLocationAttemptedIds.current.clear();
   }, [reloadKey]);
 
+  const serverFiltered = currentPage?.serverFiltered === true;
   const filteredListings = useMemo(() => {
+    if (serverFiltered) return listings;
     const locationQuery = filters.location.trim().toLocaleLowerCase();
     const roomTypeQuery = filters.roomType.trim().toLocaleLowerCase();
     const minimumRent =
@@ -549,7 +475,7 @@ export default function ListingsPage({
         listing.amenities.includes(amenity),
       );
       const matchesAvailability =
-        availableBy === "" || listing.date_available <= availableBy;
+        availableBy === "" || (listing.effective_availability_date ?? listing.date_available) <= availableBy;
 
       return (
         matchesLocation &&
@@ -566,6 +492,7 @@ export default function ListingsPage({
     filters,
     listings,
     searchCenter,
+    serverFiltered,
   ]);
 
   useEffect(() => {
@@ -575,10 +502,7 @@ export default function ListingsPage({
         listing.has_map_location === true &&
         !mapLocationAttemptedIds.current.has(listing.listing_id) &&
         !listingMapLocations.has(listing.listing_id) &&
-        (typeof listing.approximate_latitude !== "number" ||
-          !Number.isFinite(listing.approximate_latitude) ||
-          typeof listing.approximate_longitude !== "number" ||
-          !Number.isFinite(listing.approximate_longitude)),
+        publishedCoordinates(listing) === undefined,
     );
     if (unresolvedListings.length === 0) {
       setIsLoadingMapLocations(false);
@@ -682,6 +606,8 @@ export default function ListingsPage({
     minimumRent: filters.minimumRent, maximumRent: filters.maximumRent, availableBy,
   })) if (value) browseQuery.set(key, value);
   for (const amenity of filters.amenities) browseQuery.append("amenity", amenity);
+  const activeSort = new URLSearchParams(locationSearch).get("sort");
+  if (activeSort === "rent_asc" || activeSort === "rent_desc") browseQuery.set("sort", activeSort);
   const filterSearch = browseQuery.size > 0 ? "?" + browseQuery.toString() : "";
   const browsePath = "/" + filterSearch;
 
@@ -704,7 +630,7 @@ export default function ListingsPage({
   const mapListings = useMemo(
     () =>
       filteredListings.flatMap((listing): ListingMapPoint[] => {
-        const coordinates = listingMapLocations.get(listing.listing_id);
+        const coordinates = publishedCoordinates(listing) ?? listingMapLocations.get(listing.listing_id);
         return coordinates === undefined
           ? []
           : [
@@ -943,6 +869,22 @@ export default function ListingsPage({
                   {hasMoreListings ? ". More rooms may match." : ". All pages for this search are loaded."}</p>
               )}
             </div>
+            {serverFiltered && filteredListings.length > 0 && <label>
+              Sort rooms
+              <select value={activeSort === "rent_asc" || activeSort === "rent_desc" ? activeSort : "newest"}
+                onChange={(event) => {
+                  const query = new URLSearchParams(locationSearch);
+                  if (event.target.value === "newest") query.delete("sort");
+                  else query.set("sort", event.target.value);
+                  const next = query.size > 0 ? "?" + query : "";
+                  committedHere.current = next;
+                  onNavigate("/" + next);
+                }}>
+                <option value="newest">Newest</option>
+                <option value="rent_asc">Rent, low to high</option>
+                <option value="rent_desc">Rent, high to low</option>
+              </select>
+            </label>}
             {filteredListings.length > 0 && <div className="view-switch" aria-label="Results view">
               <button type="button" aria-pressed={resultsView === "list"} onClick={() => setResultsView("list")}>List</button>
               <button type="button" aria-pressed={resultsView === "map"} onClick={() => setResultsView("map")}>Map &amp; list</button>

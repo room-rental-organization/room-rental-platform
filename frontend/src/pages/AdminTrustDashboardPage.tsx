@@ -10,13 +10,11 @@ import {
   type TrustVerificationEvidence,
   type TrustVerificationHistoryRecord,
   type TrustVerificationStatus,
-  type UserProfile,
 } from "../api";
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
 
 type AdminTrustDashboardPageProps = {
   accessToken: string;
-  profile: UserProfile;
-  onBackToDashboard: () => void;
 };
 
 const filters: Array<{ value: TrustVerificationStatus | "all"; label: string }> = [
@@ -47,9 +45,10 @@ function formatDate(value: string): string {
 
 export default function AdminTrustDashboardPage({
   accessToken,
-  profile,
-  onBackToDashboard,
 }: AdminTrustDashboardPageProps) {
+  const { permissions, confirmAction } = useAdminWorkspace();
+  const canReadEvidence = permissions.includes("verification.evidence.read");
+  const [retryVersion, setRetryVersion] = useState(0);
   const [requests, setRequests] = useState<AdminTrustVerificationRequest[]>([]);
   const [statusFilter, setStatusFilter] =
     useState<TrustVerificationStatus | "all">("pending");
@@ -105,7 +104,7 @@ export default function AdminTrustDashboardPage({
     return () => {
       active = false;
     };
-  }, [accessToken, statusFilter]);
+  }, [accessToken, statusFilter, retryVersion]);
 
   async function decide(
     request: AdminTrustVerificationRequest,
@@ -121,7 +120,7 @@ export default function AdminTrustDashboardPage({
         ? "request more information for"
         : `${action}`;
     if (
-      !window.confirm(
+      !await confirmAction(
         `Confirm ${decisionLabel} verification request #${request.request_id}?`,
       )
     ) {
@@ -170,6 +169,7 @@ export default function AdminTrustDashboardPage({
   }
 
   async function toggleEvidence(requestId: number): Promise<void> {
+    if (!canReadEvidence) return;
     if (expandedEvidence.includes(requestId)) {
       setExpandedEvidence((current) =>
         current.filter((id) => id !== requestId),
@@ -201,6 +201,7 @@ export default function AdminTrustDashboardPage({
     requestId: number,
     evidenceId: number,
   ): Promise<void> {
+    if (!canReadEvidence) return;
     setDownloadingEvidenceId(evidenceId);
     setErrorMessage(null);
     try {
@@ -224,51 +225,21 @@ export default function AdminTrustDashboardPage({
 
   return (
     <main className="page-shell">
-      <section
-        aria-labelledby="admin-trust-heading"
-        style={{
-          background: "#f7f8fa",
-          border: "1px solid #e3e7ed",
-          borderRadius: 14,
-          margin: "0 auto",
-          maxWidth: 1050,
-          padding: 28,
-          width: "100%",
-        }}
-      >
-        <header
-          style={{
-            alignItems: "center",
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 16,
-            justifyContent: "space-between",
-          }}
-        >
+      <section className="admin-accounts-page" aria-labelledby="admin-trust-heading">
+        <header className="admin-accounts-header">
           <div>
-            <p className="eyebrow">Room Rentals · Administration</p>
-            <h1 id="admin-trust-heading">Trust and verification queue</h1>
-            <p className="intro">
-              Welcome, {profile.full_name}. Review requests and retain an
-              auditable decision history.
-            </p>
+            <h1 id="admin-trust-heading">Verification queue</h1>
+            <p>Review identity and listing authorization requests.</p>
           </div>
-          <button
-            className="secondary-button"
-            onClick={onBackToDashboard}
-            type="button"
-          >
-            Back to listing moderation
-          </button>
         </header>
-
-        <p>
-          Verification is not a guarantee of safety. Evidence is encrypted,
+        <details className="admin-context admin-evidence-policy">
+          <summary>Evidence handling and retention</summary>
+          <p>Verification is not a guarantee of safety. Evidence is encrypted,
           access is audited, and files are deleted after the configured
           retention period (30 days by default) following a decision, or after
           expiry if no decision is made. Do not copy identity numbers into
-          decision notes.
-        </p>
+          decision notes.</p>
+        </details>
         <label style={{ display: "grid", gap: 6, maxWidth: 300 }}>
           Filter requests
           <select
@@ -288,9 +259,9 @@ export default function AdminTrustDashboardPage({
         </label>
 
         {errorMessage !== null && (
-          <p className="message message-error" role="alert">
-            {errorMessage}
-          </p>
+          <div className="message message-error" role="alert"><p>{errorMessage}</p>
+            <button className="secondary-button" type="button" onClick={() => setRetryVersion((version) => version + 1)}>Reload requests</button>
+          </div>
         )}
         {notice !== null && (
           <p className="message message-success" role="status">
@@ -298,7 +269,7 @@ export default function AdminTrustDashboardPage({
           </p>
         )}
         {isLoading && <p role="status">Loading verification requests...</p>}
-        {!isLoading && requests.length === 0 && (
+        {!isLoading && errorMessage === null && requests.length === 0 && (
           <p>No verification requests match this filter.</p>
         )}
         <ol style={{ display: "grid", gap: 14, listStyle: "none", padding: 0 }}>
@@ -344,6 +315,7 @@ export default function AdminTrustDashboardPage({
                   {request.expires_at !== null &&
                     ` · expires ${formatDate(request.expires_at)}`}
                 </p>
+                <details className="admin-context"><summary>Review request</summary><div className="admin-context-inner">
                 <section aria-label="Private applicant statement">
                   <h3>Applicant statement</h3>
                   <p style={{ whiteSpace: "pre-wrap" }}>
@@ -353,7 +325,7 @@ export default function AdminTrustDashboardPage({
                 {request.decision_reason !== null && (
                   <p>Latest decision note: {request.decision_reason}</p>
                 )}
-                <button
+                {canReadEvidence && <button
                   className="secondary-button"
                   onClick={() => void toggleEvidence(request.request_id)}
                   type="button"
@@ -361,12 +333,11 @@ export default function AdminTrustDashboardPage({
                   {expandedEvidence.includes(request.request_id)
                     ? "Hide private evidence"
                     : "Review private evidence"}
-                </button>
-                {expandedEvidence.includes(request.request_id) && (
+                </button>}
+                {canReadEvidence && expandedEvidence.includes(request.request_id) && (
                   <section aria-label="Private verification evidence">
                     <h3>Private evidence (administrator-only; access is logged)</h3>
-                    {(evidenceByRequest[request.request_id] ?? []).length ===
-                    0 ? (
+                    {evidenceByRequest[request.request_id] === undefined ? <p role="status">Loading evidence metadata…</p> : evidenceByRequest[request.request_id].length === 0 ? (
                       <p>No evidence documents are available.</p>
                     ) : (
                       <ul>
@@ -465,6 +436,7 @@ export default function AdminTrustDashboardPage({
                     ))}
                   </ol>
                 )}
+                </div></details>
               </li>
             );
           })}

@@ -14,6 +14,7 @@ from app.schemas.amenity import AmenityName
 from app.schemas.rental_interest import (
     InterestOpportunityRequest,
     InterestOpportunityResponse,
+    PublicInterestOpportunityResponse,
     RentalInterestCreateRequest,
     RentalInterestLandlordResponse,
     RentalInterestRenewRequest,
@@ -57,11 +58,11 @@ def get_rental_interest_service(
 
 @router.get(
     "/interest-opportunities",
-    response_model=list[InterestOpportunityResponse],
+    response_model=list[PublicInterestOpportunityResponse],
 )
 def list_public_interest_opportunities(
     service: RentalInterestService = Depends(get_rental_interest_service),
-) -> list[InterestOpportunityResponse]:
+) -> list[PublicInterestOpportunityResponse]:
     try:
         return service.list_public_opportunities()
     except SQLAlchemyError as exc:

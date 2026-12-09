@@ -30,7 +30,8 @@
 .workspace-collapse { margin: 18px 0 8px; min-height: 44px; min-width: 44px; color: var(--workspace-primary); background: white; border: 1px solid var(--workspace-border); border-radius: 8px; }
 .workspace-rail nav { display: grid; gap: 4px; }
 .workspace-rail nav a { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 7px 10px; border-radius: 9px; color: var(--workspace-text); text-decoration: none; font-weight: 650; }
-.workspace-rail nav a:hover, .workspace-rail nav a[aria-current] { color: var(--workspace-primary); background: var(--workspace-selected); }
+.workspace-rail nav a:not([aria-current]):hover { color: var(--workspace-primary); text-decoration: underline; text-underline-offset: 3px; }
+.workspace-rail nav a[aria-current] { color: var(--workspace-primary); background: var(--workspace-selected); }
 .workspace-nav-icon { font-size: 19px; min-width: 20px; text-align: center; }
 .landlord-workspace[data-collapsed] .workspace-nav-label, .landlord-workspace[data-collapsed] .workspace-brand strong { display: none; }
 .workspace-stage { min-width: 0; }

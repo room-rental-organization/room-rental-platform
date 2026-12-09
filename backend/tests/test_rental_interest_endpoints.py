@@ -15,7 +15,7 @@ from app.api.v1.endpoints.rental_interests import (
 from app.api.v1.router import api_router
 from app.models.user import User
 from app.schemas.rental_interest import (
-    InterestOpportunityResponse,
+    PublicInterestOpportunityResponse,
     InterestOpportunitySummary,
     RentalInterestLandlordResponse,
     RentalInterestTenantResponse,
@@ -198,36 +198,33 @@ class RentalInterestEndpointTests(unittest.TestCase):
             self.service.renew_interest.call_args.kwargs["join_waitlist"],
         )
 
-    def test_public_opportunities_expose_capacity_and_waitlist_counts(self) -> None:
+    def test_public_opportunities_keep_registration_counts_private(self) -> None:
         self.service.list_public_opportunities.return_value = [
-            InterestOpportunityResponse(
+            PublicInterestOpportunityResponse(
                 opportunity_id=31,
                 listing_id=14,
                 listing_title="Quiet single room",
-                address="Main Road",
+                address="Central",
                 area_name="Central",
                 room_type="single_room",
                 monthly_rent=Decimal("4500.00"),
                 amenities=[],
                 available_from=date(2027, 1, 1),
                 available_until=date(2027, 3, 31),
-                available_units=1,
                 expected_rental_duration_months=None,
                 status="open",
                 availability_status="full",
-                max_active_registrations=5,
-                active_registration_count=5,
-                waitlist_count=2,
                 waitlist_enabled=True,
+                public_action="register_interest",
             ),
         ]
 
         response = self.client.get("/api/v1/interest-opportunities")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()[0]["active_registration_count"], 5)
-        self.assertEqual(response.json()[0]["max_active_registrations"], 5)
-        self.assertEqual(response.json()[0]["waitlist_count"], 2)
+        result = response.json()[0]
+        self.assertFalse({"active_registration_count", "max_active_registrations", "waitlist_count", "available_units"} & result.keys())
+        self.assertEqual(result["address"], "Central")
         self.assertEqual(response.json()[0]["availability_status"], "full")
         self.assertTrue(response.json()[0]["waitlist_enabled"])
 

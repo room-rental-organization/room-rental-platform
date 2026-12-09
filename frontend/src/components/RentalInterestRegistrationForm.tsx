@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import {
   ApiError,
   createRentalInterest,
-  type InterestOpportunity,
+  type PublicInterestOpportunity,
   type RentalInterest,
   type RentalInterestRoomType,
 } from "../api";
@@ -13,7 +13,7 @@ import type { Amenity } from "../types/listing";
 type RentalInterestRegistrationFormProps = {
   accessToken: string;
   amenities: Amenity[];
-  opportunity: InterestOpportunity;
+  opportunity: PublicInterestOpportunity;
   onRegistered: (interest: RentalInterest) => void;
 };
 

@@ -11,6 +11,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 class Settings(BaseSettings):
     database_url: str
     inventory_lifecycle_enabled: bool = False
+    strict_publication_enabled: bool = False
     jwt_secret_key: SecretStr | None = None
     access_token_expire_minutes: int = Field(default=30, gt=0)
     rental_interest_expiry_days: int = Field(default=90, gt=0)

@@ -1,5 +1,6 @@
+from base64 import b64decode
 from datetime import date, datetime, timezone
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -109,6 +110,160 @@ def post_property(api, user_id=1, **changes):
     response = api.post(PROPERTIES, json=property_input(**changes), headers=auth(user_id))
     assert response.status_code == 201, response.text
     return response.json()["property_id"]
+
+
+def test_updates_one_hundred_room_defaults_atomically(api):
+    property_id = post_property(api)
+    register_path = f"{PROPERTIES}/{property_id}/rentable-spaces/bulk"
+    targets = []
+    for start in range(0, 100, 30):
+        declarations = []
+        for index in range(start, min(start + 30, 100)):
+            room = space_input(name=f"Group room {index}", space_key=f"group-room-{index}")
+            room.pop("confirmed")
+            declarations.append(room)
+        response = api.post(register_path, json={"confirmed": True, "rooms": declarations}, headers=auth())
+        assert response.status_code == 201, response.text
+        targets.extend({"rentable_space_id": room["rentable_space_id"], "row_version": room["row_version"]}
+                       for room in response.json()["rooms"])
+
+    defaults_path = f"{PROPERTIES}/{property_id}/room-defaults"
+    stale = [*targets[:-1], {**targets[-1], "row_version": 99}]
+    assert api.patch(defaults_path, json={"rooms": stale, "defaults": {"monthly_rent": "3100"}}, headers=auth()).status_code == 412
+    first_room = api.get(f'{SPACES}/{targets[0]["rentable_space_id"]}', headers=auth()).json()
+    assert first_room["advertisement_defaults"] is None
+    saved = api.patch(defaults_path, json={"rooms": targets, "defaults": {"monthly_rent": "3100"}}, headers=auth())
+    assert saved.status_code == 200, saved.text
+    assert len(saved.json()) == 100
+    assert all(room["advertisement_defaults"]["monthly_rent"] == "3100" for room in saved.json())
+
+
+def test_inventory_reads_work_before_registration_metadata_migration(api, inventory_engine):
+    property_id = post_property(api, location={"source": "manual"}, facility_ids=[])
+    second_property_id = post_property(api, name="Second")
+    post_property(api, user_id=2, name="Other owner's property")
+    room = api.post(f"{PROPERTIES}/{property_id}/rentable-spaces", json=space_input(
+        advertisement_defaults={"monthly_rent": "2500"},
+    ), headers=auth())
+    assert room.status_code == 201, room.text
+    room_id = room.json()["rentable_space_id"]
+    assert api.get(f"{PROPERTIES}/{property_id}", headers=auth()).json()["location"]["source"] == "manual"
+    assert api.get(f"{SPACES}/{room_id}", headers=auth()).json()["advertisement_defaults"]["monthly_rent"] == "2500"
+
+    # Reproduce a server running against the predecessor schema using only the in-memory fixture.
+    with inventory_engine.begin() as db:
+        db.exec_driver_sql("ALTER TABLE properties DROP COLUMN location")
+        db.exec_driver_sql("ALTER TABLE properties DROP COLUMN facility_ids")
+        db.exec_driver_sql("ALTER TABLE rentable_spaces DROP COLUMN advertisement_defaults")
+
+    summary = api.get("/api/v1/users/me/inventory/summary", headers=auth())
+    assert summary.json()["active_managed_spaces"] == 1
+    properties = api.get(PROPERTIES, params={"limit": 1, "archived": False, "space_counts": True}, headers=auth())
+    assert properties.status_code == 200, properties.text
+    assert properties.headers["cache-control"] == "private, no-store"
+    first = properties.json()["items"][0]
+    assert first["property_id"] == property_id
+    assert first["space_counts"]["active_managed_spaces"] == 1
+    assert first["space_counts"]["spaces_without_recorded_rental_status"] == 1
+    assert first["location"] is None and first["facility_ids"] is None
+    assert properties.json()["next_cursor"] == property_id
+    second = api.get(PROPERTIES, params={"cursor": property_id}, headers=auth()).json()
+    assert [item["property_id"] for item in second["items"]] == [second_property_id]
+
+    detail = api.get(f"{PROPERTIES}/{property_id}", headers=auth())
+    assert detail.status_code == 200 and detail.headers["etag"] == '"1"'
+    assert api.get(f"{PROPERTIES}/{property_id}/summary", headers=auth()).json()["active_managed_spaces"] == 1
+    rooms = api.get(SPACES, params={"property_id": property_id}, headers=auth())
+    assert rooms.status_code == 200, rooms.text
+    assert [item["rentable_space_id"] for item in rooms.json()["items"]] == [room_id]
+    assert rooms.json()["items"][0]["advertisement_defaults"] is None
+    assert api.get(f"{SPACES}/{room_id}", headers=auth()).status_code == 200
+    assert api.get(f"{PROPERTIES}/{property_id}", headers=auth(2)).status_code == 404
+    assert api.get(f"{SPACES}/{room_id}", headers=auth(2)).status_code == 404
+
+
+def test_property_registration_on_predecessor_preserves_replay_and_refuses_to_drop_details(api, inventory_engine):
+    with inventory_engine.begin() as db:
+        db.exec_driver_sql("ALTER TABLE properties DROP COLUMN location")
+        db.exec_driver_sql("ALTER TABLE properties DROP COLUMN facility_ids")
+
+    manual = property_input(location={"source": "manual"})
+    created = api.post(PROPERTIES, json=manual, headers=auth())
+    assert created.status_code == 201, created.text
+    assert created.json()["private_address"] == manual["private_address"]
+    assert created.json()["name"] == manual["name"]
+    assert created.headers["location"].endswith(f"/properties/{created.json()['property_id']}")
+    assert created.headers["etag"] == '"1"'
+    replay = api.post(PROPERTIES, json=manual, headers=auth())
+    assert replay.status_code == 200 and replay.json() == created.json()
+    assert api.post(PROPERTIES, json={**manual, "name": "Changed name"}, headers=auth()).status_code == 409
+
+    enriched = property_input(
+        name="Property with facilities", facility_ids=[],
+        location={"source": "google_street_selection", "google_place_id": "synthetic-place"},
+    )
+    rejected = api.post(PROPERTIES, json=enriched, headers=auth())
+    assert rejected.status_code == 503
+    assert rejected.json()["detail"]["code"] == "property_registration_schema_outdated"
+    assert len(api.get(PROPERTIES, headers=auth()).json()["items"]) == 1
+    basic = property_input(name=enriched["name"], private_address=enriched["private_address"])
+    assert api.post(PROPERTIES, json=basic, headers=auth()).status_code == 201
+    assert len(api.get(PROPERTIES, headers=auth()).json()["items"]) == 2
+
+
+def test_property_cover_is_private_and_replaceable(api):
+    property_id = post_property(api)
+    path = f"{PROPERTIES}/{property_id}/cover-photo"
+    png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwbzAFAAIOAP3jeuPmAAAAAElFTkSuQmCC")
+    assert api.get(path, headers=auth()).status_code == 404
+    assert api.put(path, files={"photo": ("fake.png", b"html", "image/png")}, headers=auth()).status_code == 415
+    assert api.put(path, files={"photo": ("large.png", png + b"x" * (2 * 1024 * 1024), "image/png")},
+                   headers=auth()).status_code == 413
+    assert api.put(path, files={"photo": ("cover.png", png, "image/png")}, headers=auth(2)).status_code == 404
+    saved = api.put(path, files={"photo": ("cover.png", png, "image/png")}, headers=auth())
+    assert saved.status_code == 204, saved.text
+    assert api.put(path, files={"photo": ("replacement.png", png, "image/png")}, headers=auth()).status_code == 204
+    response = api.get(path, headers=auth())
+    assert response.content == png
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert api.get(path, headers=auth(2)).status_code == 404
+    assert api.get(path).status_code == 401
+    assert api.delete(path, headers=auth(2)).status_code == 404
+    assert api.delete(path, headers=auth()).status_code == 204
+    assert api.get(path, headers=auth()).status_code == 404
+
+
+def test_apply_room_defaults_is_partial_owner_scoped_and_atomic(api):
+    property_id = post_property(api)
+    path = f"{PROPERTIES}/{property_id}/rentable-spaces"
+    room_ids = []
+    for number in (1, 2):
+        result = api.post(path, json=space_input(
+            name=f"Room {number}", space_key=f"room-{number}",
+            advertisement_defaults={"description": f"Room {number} description", "monthly_rent": "2600"},
+        ), headers=auth())
+        assert result.status_code == 201, result.text
+        room_ids.append(result.json()["rentable_space_id"])
+    edit_path = f"{PROPERTIES}/{property_id}/room-defaults"
+    targets = [{"rentable_space_id": room_id, "row_version": 1} for room_id in room_ids]
+    payload = {"rooms": targets, "defaults": {"monthly_rent": "3000"}}
+    assert api.patch(edit_path, json=payload, headers=auth(2)).status_code == 404
+    stale = {**payload, "rooms": [targets[0], {**targets[1], "row_version": 99}]}
+    assert api.patch(edit_path, json=stale, headers=auth()).status_code == 412
+    before = api.get(f"{SPACES}/{room_ids[0]}", headers=auth()).json()
+    assert before["advertisement_defaults"]["monthly_rent"] == "2600" and before["row_version"] == 1
+    updated = api.patch(edit_path, json=payload, headers=auth())
+    assert updated.status_code == 200, updated.text
+    for index, room in enumerate(updated.json(), start=1):
+        assert room["row_version"] == 2
+        assert room["listing_id"] is None
+        assert room["advertisement_defaults"]["monthly_rent"] == "3000"
+        assert room["advertisement_defaults"]["description"] == f"Room {index} description"
+    summary = api.get(f"{PROPERTIES}/{property_id}/summary", headers=auth()).json()
+    assert summary["active_managed_spaces"] == 2
+    assert summary["spaces_with_open_vacancies"] == 0
 
 
 def seed_provisional(engine, landlord_id=1):
@@ -302,6 +457,37 @@ def test_property_and_space_pagination_and_filters(api, inventory_engine):
     assert foreign != provisional
     assert api.get(f"{SPACES}?archived=false&provisional=true", headers=auth()).json()["items"] == spaces["items"]
     assert api.get(f"{SPACES}?property_id={active}&archived=true&provisional=false", headers=auth()).json()["items"] == next_spaces["items"]
+
+
+def test_property_search_is_owner_scoped_literal_and_paginated(api, inventory_engine):
+    spring = post_property(api, name="Spring Grove")
+    percent = post_property(api, name="Spring% House", area_id=None)
+    archived = post_property(api, name="Spring Cottage")
+    post_property(api, 2, name="Spring House")
+    with Session(inventory_engine) as db:
+        archived_property = db.get(Property, archived)
+        archived_property.archived_at = NOW
+        archived_property.archived_by_user_id = 1
+        db.commit()
+
+    params = {"query": " SpRiNg ", "archived": False, "limit": 1, "space_counts": True}
+    response = api.get(PROPERTIES, params=params, headers=auth())
+    assert response.headers["cache-control"] == "private, no-store"
+    first = response.json()
+    assert [row["property_id"] for row in first["items"]] == [spring]
+    second = api.get(PROPERTIES, params={**params, "cursor": first["next_cursor"]}, headers=auth()).json()
+    assert [row["property_id"] for row in second["items"]] == [percent]
+    assert second["next_cursor"] is None
+
+    for query, include_archived, expected in (
+        ("fixture area", False, [spring]),
+        ("spring%", False, [percent]),
+        ("spring", True, [archived]),
+        ("private fixture address", False, []),
+    ):
+        matches = api.get(PROPERTIES, params={"query": query, "archived": include_archived}, headers=auth())
+        assert [row["property_id"] for row in matches.json()["items"]] == expected
+    assert api.get(PROPERTIES, params={"query": "x" * 151}, headers=auth()).status_code == 422
 
 
 def test_confirmation_preserves_listing_and_records_safe_audit(api, inventory_engine):

@@ -40,6 +40,19 @@ class ConversationResponse(BaseModel):
     created_at: datetime
 
 
+class ConversationSummary(ConversationResponse):
+    counterpart_name: str | None
+    accommodation_title: str | None
+    latest_preview: str | None
+    latest_activity_at: datetime
+    unread: bool
+
+
+class ConversationSummaryPage(BaseModel):
+    items: list[ConversationSummary]
+    next_cursor: int | None
+
+
 class MessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

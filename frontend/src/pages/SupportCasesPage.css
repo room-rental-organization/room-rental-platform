@@ -1,0 +1,155 @@
+.support-page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  padding: var(--workspace-gap, clamp(16px, 4vw, 32px));
+  display: grid;
+  gap: 20px;
+  color: var(--workspace-heading, #17332b);
+  min-width: 0;
+}
+
+.support-page .workspace-heading {
+  margin: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.support-page .workspace-heading > .secondary-button {
+  flex: 0 0 auto;
+}
+
+.support-safety {
+  padding: 12px 16px;
+  border-inline-start: 3px solid var(--workspace-primary, #16634f);
+  border-radius: 6px;
+  background: #edf4ef;
+  color: #344b40;
+  margin: 0;
+}
+
+.support-panel {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+  padding: clamp(16px, 3vw, 24px);
+}
+
+.support-panel h2,
+.support-case-list h3,
+.support-panel p {
+  margin: 0;
+}
+
+.support-form-fields {
+  display: grid;
+  gap: 16px;
+}
+
+.support-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 650;
+}
+
+.support-field :is(input, select, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid #9fb2a7;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+  color: #17332b;
+  font: inherit;
+  font-weight: 400;
+}
+
+.support-field :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--workspace-primary, #16634f);
+  outline-offset: 2px;
+}
+
+.support-field textarea {
+  display: block;
+  min-height: 125px;
+  resize: vertical;
+}
+
+.support-submit {
+  justify-self: stretch;
+}
+
+.support-case-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.support-case-list > li {
+  border: 1px solid var(--workspace-border, #dce4dd);
+  border-radius: 10px;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+
+.support-case-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.support-case-list h3 {
+  font-size: 1rem;
+}
+
+.support-case-status {
+  align-self: start;
+  border-radius: 999px;
+  background: #edf4ef;
+  color: #23473c;
+  font-size: 0.85rem;
+  padding: 3px 9px;
+}
+
+.support-case-list p + p,
+.support-case-heading + p {
+  margin-top: 8px;
+}
+
+.support-case-context,
+.support-empty {
+  color: #53665e;
+}
+
+.support-case-details {
+  white-space: pre-wrap;
+}
+
+.support-history-error {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+@media (min-width: 720px) {
+  .support-form-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+
+  .support-field-details {
+    grid-column: 1 / -1;
+  }
+
+  .support-submit {
+    justify-self: start;
+    width: auto;
+  }
+}

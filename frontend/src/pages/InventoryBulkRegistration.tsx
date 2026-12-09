@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+﻿import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import {
   getAmenities, registerMyInventoryRooms, type InventoryBulkRegistrationRequest, type InventoryBulkRegistrationResponse,
@@ -8,12 +8,13 @@ import AppLink from "../components/AppLink";
 import type { Area } from "../types/listing";
 import { isSupportedAdvertisementAmenity } from "./advertisementDuplication";
 import { AdvertisementDefaultsEditor } from "./BulkAdvertisementControls";
-import { emptyAdvertisementDefaults, type SharedAdvertisementFields } from "./bulkAdvertisementFields";
+import { canSelectAdvertisementRoom, emptyAdvertisementDefaults, roomDefaultsPayload, type SharedAdvertisementFields } from "./bulkAdvertisementFields";
+import { CopyRoomDefaults } from "./PropertyRoomDefaults";
 import InventoryBulkAdvertisements from "./InventoryBulkAdvertisements";
 import { useInventoryQuery } from "./useInventoryQuery";
 import "./InventoryBulkAdvertisements.css";
 import {
-  buildBulkRequest, describeBulkFailure, generatedRooms, MAX_BULK_ROOMS, validateRooms,
+  buildBulkRequest, describeBulkFailure, generatedRooms, MAX_BULK_ROOMS, validRoomRegistration, validateRooms,
   type AttemptFailure, type RoomField, type RoomFields,
 } from "./inventoryBulkRegistrationFields";
 import { creationRequestIds, suggestRoomReference } from "./inventoryRegistrationFields";
@@ -30,23 +31,24 @@ type Props = {
   accessToken: string;
   property: InventoryProperty;
   knownAreas?: Area[];
+  reuseDetails?: boolean;
   onNavigate: (path: string) => void;
   onSignOut: () => void;
 };
 
-export default function InventoryBulkRegistration({ accessToken, property, knownAreas, onNavigate, onSignOut }: Props) {
+export default function InventoryBulkRegistration({ accessToken, property, knownAreas, reuseDetails = false, onNavigate, onSignOut }: Props) {
   const [rows, setRows] = useState<DraftRoom[]>([]);
   const [prefix, setPrefix] = useState("Room");
-  const [quantity, setQuantity] = useState("5");
+  const [quantity, setQuantity] = useState(reuseDetails ? "1" : "5");
   const [start, setStart] = useState("1");
   const [referencePrefix, setReferencePrefix] = useState("");
   const [appendGroup, setAppendGroup] = useState(false);
   const [terms, setTerms] = useState<SharedAdvertisementFields>(emptyAdvertisementDefaults);
   const [facilities, setFacilities] = useState<string[]>([]);
-  const [discoverAmenities, setDiscoverAmenities] = useState(false);
+  const [showSource, setShowSource] = useState(reuseDetails);
+  const [sourceName, setSourceName] = useState("");
   const [preparingAds, setPreparingAds] = useState(false);
-  const readAmenities = useCallback((signal: AbortSignal) => discoverAmenities ? getAmenities(signal) : Promise.resolve(null), [discoverAmenities]);
-  const catalogue = useInventoryQuery(readAmenities);
+  const catalogue = useInventoryQuery(getAmenities);
   const knownAmenities = catalogue.result.status === "success" ? catalogue.result.data ?? undefined : undefined;
   const amenities = knownAmenities?.filter(({ name }) => isSupportedAdvertisementAmenity(name)) ?? [];
   const [manualEdits, setManualEdits] = useState(false);
@@ -63,6 +65,7 @@ export default function InventoryBulkRegistration({ accessToken, property, known
   const attempt = useRef<InventoryBulkRegistrationRequest | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  const registrationHeading = useRef<HTMLHeadingElement>(null);
   const success = useRef<HTMLHeadingElement>(null);
 
   const locked = failure?.uncertain === true;
@@ -84,6 +87,10 @@ export default function InventoryBulkRegistration({ accessToken, property, known
   useEffect(() => {
     if (failure) feedback.current?.focus();
   }, [failure]);
+
+  useEffect(() => {
+    registrationHeading.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     if (result) success.current?.focus();
@@ -183,12 +190,7 @@ export default function InventoryBulkRegistration({ accessToken, property, known
     setFailure(null);
     try {
       const saved = await registerMyInventoryRooms(accessToken, property.property_id, payload);
-      if (saved?.property_id !== property.property_id || saved.requested_count !== payload.rooms.length
-        || saved.created_count + saved.replayed_count !== saved.requested_count
-        || !Array.isArray(saved.rooms) || saved.rooms.length !== saved.requested_count
-        || saved.rooms.some((room) => room.property_id !== property.property_id
-          || room.membership_state !== "confirmed" || !Number.isSafeInteger(room.rentable_space_id))
-        || new Set(saved.rooms.map((room) => room.rentable_space_id)).size !== saved.requested_count) {
+      if (!validRoomRegistration(saved, payload, property.property_id)) {
         throw new Error("Unexpected bulk registration response");
       }
       attempt.current = null;
@@ -217,7 +219,11 @@ export default function InventoryBulkRegistration({ accessToken, property, known
       setFocusTarget("bulk-" + (first.field === "space_key" ? "reference-" : "name-") + row.rowId);
       return;
     }
-    void submit(buildBulkRequest(rows), false);
+    const registration = rows.map((row) => {
+      const profile = roomDefaultsPayload(row.terms, amenities, facilities);
+      return { ...row, ...(Object.keys(profile).length > 0 && { advertisement_defaults: profile }) };
+    });
+    void submit(buildBulkRequest(registration), false);
   }
 
   function nextBatch() {
@@ -238,37 +244,55 @@ export default function InventoryBulkRegistration({ accessToken, property, known
   );
 
   if (preparingAds && completedRooms) {
-    return <InventoryBulkAdvertisements {...{ accessToken, onNavigate, onSignOut, knownAmenities, knownAreas }}
-      propertyId={property.property_id} propertyName={property.name} propertyAreaId={property.area_id} preparedRooms={completedRooms} />;
+    return (
+      <>
+        <header className="inventory-heading"><h1>Prepare advertisements</h1></header>
+        <InventoryBulkAdvertisements {...{ accessToken, onNavigate, onSignOut, knownAmenities, knownAreas }}
+          property={property} preparedRooms={completedRooms} />
+      </>
+    );
   }
 
   if (result) {
+    const { created_count: added, replayed_count: existing, rooms } = result;
+    const roomCount = `${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}`;
+    const canPrepareAds = rooms.some((room) => canSelectAdvertisementRoom(room, property.property_id));
     return (
-      <section className="inventory-panel inventory-bulk" aria-labelledby="bulk-saved">
-        <h2 id="bulk-saved" tabIndex={-1} ref={success}>Rooms registered at {property.name}</h2>
-        <dl className="inventory-form-review bulk-counts">
-          <div><dt>Requested rooms</dt><dd>{result.requested_count}</dd></div>
-          <div><dt>New rooms</dt><dd>{result.created_count}</dd></div>
-          {result.replayed_count > 0 && <div><dt>Previously registered</dt><dd>{result.replayed_count}</dd></div>}
-        </dl>
-        <ul className="bulk-registered-rooms" aria-label="Registered rooms">
-          {result.rooms.map((room) => (
-            <li key={room.rentable_space_id}>
-              <AppLink className="inventory-link" href={inventoryRoomPath(room.rentable_space_id) + "/edit"} onNavigate={onNavigate}>
-                {room.name}
-              </AppLink>
-              <span>{room.space_key}</span>
-            </li>
-          ))}
-        </ul>
-        <p role="status">These rooms are registered privately. No advertisement or vacancy was created.</p>
-        <div className="inventory-form-actions">
-          {result.rooms.some(({ listing_id, archived_at }) => listing_id === null && archived_at === null) && (
-            <button type="button" className="primary-button" onClick={() => setPreparingAds(true)}>Prepare selected advertisements</button>
+      <section className="inventory-panel inventory-bulk bulk-receipt" aria-labelledby="bulk-saved">
+        <header className="inventory-heading">
+          <h1 id="bulk-saved" tabIndex={-1} ref={success} aria-describedby="bulk-saved-description">
+            {added > 0
+              ? `${added} ${added === 1 ? "room" : "rooms"} added to ${property.name}`
+              : `${roomCount} already saved at ${property.name}`}
+          </h1>
+          <p id="bulk-saved-description">
+            {existing > 0
+              ? added > 0
+                ? `${existing} ${existing === 1 ? "room was" : "rooms were"} already saved. No duplicates were added.`
+                : "Your earlier registration was confirmed. No duplicates were added."
+              : `Your ${added === 1 ? "room is" : "rooms are"} saved privately. This batch did not create advertisements or vacancies.`}
+          </p>
+        </header>
+        <div className="inventory-form-actions bulk-receipt-actions">
+          <AppLink className="primary-button" href={ownedProperty} onNavigate={onNavigate}>View property rooms</AppLink>
+          {canPrepareAds && (
+            <button type="button" className="secondary-button" onClick={() => setPreparingAds(true)}>Choose rooms to advertise</button>
           )}
-          {propertyLink("View property rooms")}
-          <button type="button" className="secondary-button" onClick={nextBatch}>Register another batch</button>
+          <button type="button" className="text-button" onClick={nextBatch}>Add more rooms</button>
         </div>
+        {canPrepareAds && <p className="bulk-receipt-note">You can review the advertisement drafts before saving them.</p>}
+        <details className="workspace-disclosure bulk-receipt-rooms">
+          <summary>View {roomCount} in this batch</summary>
+          <ul className="bulk-registered-rooms" aria-label="Registered rooms">
+            {rooms.map((room) => (
+              <li key={room.rentable_space_id}>
+                <AppLink className="inventory-link" href={inventoryRoomPath(room.rentable_space_id) + "/edit"} onNavigate={onNavigate}>
+                  {room.name}
+                </AppLink>
+              </li>
+            ))}
+          </ul>
+        </details>
       </section>
     );
   }
@@ -277,12 +301,13 @@ export default function InventoryBulkRegistration({ accessToken, property, known
   const issues = [...localIssues, ...(failure?.issues ?? [])];
   const firstServerIssue = failure?.issues.find((issue) => issue.indices.some((index) => rows[index]));
   const firstServerIndex = firstServerIssue?.indices.find((index) => rows[index]);
-  return (
+  const registrationForm = (
     <section className="inventory-panel inventory-bulk" aria-labelledby="bulk-property-heading">
       {!busy && !locked && propertyLink("Back to property")}
       <div className="bulk-intro">
         <h2 id="bulk-property-heading">{property.name}</h2>
-        {locality && <p className="inventory-location">{locality.name}</p>}
+        {locality && <p className="inventory-location">Public locality: {locality.name}</p>}
+        {property.private_address && <p className="inventory-location">Private address shared by these rooms: {property.private_address}</p>}
         <p>Register up to 30 physical rooms together. Sharing rooms in this form are rented as whole rooms, with rent charged per room.</p>
       </div>
       {failure && (
@@ -314,9 +339,9 @@ export default function InventoryBulkRegistration({ accessToken, property, known
       <form className="inventory-registration-form landlord-form" ref={form} noValidate onSubmit={reviewAndSubmit}>
         <fieldset disabled={busy || locked || replacement !== null} className="bulk-generator">
           <legend>{appendGroup ? "New room group" : "Generate numbered rooms"}</legend>
-          <details className="workspace-disclosure" onToggle={(event) => { if (event.currentTarget.open) setDiscoverAmenities(true); }}>
-            <summary>Shared property facilities (optional)</summary>
-            <p>Choose these once for this batch. They carry into drafts you prepare here. The property record currently saves its name, locality and private address.</p>
+          <details className="workspace-disclosure">
+            <summary>Additional amenities for these rooms (optional)</summary>
+            <p>These amenities apply to every room in this batch. Manage shared property facilities in Edit property.</p>
             {catalogue.result.status === "loading" && <p role="status">Loading facilities…</p>}
             {catalogue.result.status === "error" && <p role="status">Facilities unavailable. <button type="button" onClick={catalogue.retry}>Retry facilities</button></p>}
             <div className="draft-amenities">{amenities.map(({ amenity_id, name }) => (
@@ -339,12 +364,27 @@ export default function InventoryBulkRegistration({ accessToken, property, known
               <input value={referencePrefix} maxLength={46} onChange={(event) => setReferencePrefix(event.target.value)} />
             </label>
           </div>
-          <details className="workspace-disclosure" onToggle={(event) => { if (event.currentTarget.open) setDiscoverAmenities(true); }}>
-            <summary>Room group advertisement defaults (optional)</summary>
-            <p>Set defaults for the rooms generated below. These terms only carry into drafts you prepare here.</p>
-            <AdvertisementDefaultsEditor fields={terms} amenities={amenities.filter(({ name }) => !facilities.includes(name))} issues={[]}
+          <fieldset className="bulk-shared-details">
+            <legend>Shared room details (optional)</legend>
+            <p>Enter these once for this group. They’re saved on each room for future drafts. You can change individual rooms before saving.</p>
+            <button type="button" className="secondary-button" aria-expanded={showSource}
+              onClick={() => setShowSource((open) => !open)}>Copy details from an existing room</button>
+            {showSource && !knownAmenities && <p role="status">{catalogue.result.status === "error" ? "Amenities could not be loaded." : "Loading amenities…"} {catalogue.result.status === "error" && <button type="button" onClick={catalogue.retry}>Retry amenities</button>}</p>}
+            {showSource && knownAmenities && <CopyRoomDefaults accessToken={accessToken} propertyId={property.property_id} onSelect={(room) => {
+              const saved = room.advertisement_defaults;
+              if (!saved) return;
+              setTerms({
+                room_type: saved.room_type ?? "", monthly_rent: saved.monthly_rent ?? "",
+                deposit_amount: saved.deposit_amount ?? "", description: saved.description ?? "",
+                amenities: amenities.filter(({ amenity_id }) => saved.amenity_ids?.includes(amenity_id)).map(({ name }) => name),
+              });
+              setSourceName(room.name);
+              declarationChanged();
+            }} />}
+            {sourceName && <p role="status">Copied saved details from {sourceName}. Review them before generating rooms.</p>}
+            <AdvertisementDefaultsEditor fields={terms} amenities={amenities.filter(({ name }) => !facilities.includes(name))} issues={[]} optional
               idPrefix="bulk-group-" onChange={(patch) => setTerms((current) => ({ ...current, ...patch }))} />
-          </details>
+          </fieldset>
           <div className="inventory-form-actions">
             <button type="button" className="secondary-button" id="bulk-generate" onClick={generate}>{appendGroup ? "Add group rooms to review" : "Generate rooms"}</button>
             {appendGroup ? <button type="button" className="secondary-button" onClick={() => {
@@ -358,6 +398,7 @@ export default function InventoryBulkRegistration({ accessToken, property, known
               setStart("1");
               setReferencePrefix("");
               setTerms(emptyAdvertisementDefaults);
+              setSourceName("");
               setGenerateError("");
               declarationChanged();
               setFocusTarget("bulk-prefix");
@@ -407,7 +448,7 @@ export default function InventoryBulkRegistration({ accessToken, property, known
                     {rowIssues.length > 0 && <ul className="bulk-field-error" id={errorId}>
                       {[...new Set(rowIssues.map((issue) => issue.message))].map((message) => <li key={message}>{message}</li>)}
                     </ul>}
-                    <details className="workspace-disclosure" onToggle={(event) => { if (event.currentTarget.open) setDiscoverAmenities(true); }}>
+                    <details className="workspace-disclosure">
                       <summary>Advertisement defaults for {row.name || `room ${number}`}</summary>
                       <AdvertisementDefaultsEditor fields={row.terms} amenities={amenities.filter(({ name }) => !facilities.includes(name))} issues={[]}
                         idPrefix={`bulk-terms-${row.rowId}-`} onChange={(patch) => {
@@ -435,6 +476,15 @@ export default function InventoryBulkRegistration({ accessToken, property, known
         {busy && <p className="inventory-feedback" role="status">Registering rooms together…</p>}
       </form>
     </section>
+  );
+
+  return (
+    <>
+      <header className="inventory-heading">
+        <h1 ref={registrationHeading} tabIndex={-1}>Add Multiple Rooms</h1>
+      </header>
+      {registrationForm}
+    </>
   );
 }
 

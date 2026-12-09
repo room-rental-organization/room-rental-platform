@@ -1,16 +1,15 @@
 import { useEffect, useState } from "react";
+import { useAdminWorkspace } from "../components/AdminWorkspaceContext";
 
 import {
   addAdminAbuseIndicatorNote,
   assignAdminAbuseIndicator,
   getAdminAbuseIndicatorHistory,
   getAdminAbuseIndicators,
-  getMyAdminPermissions,
   updateAdminAbuseIndicator,
   type AbuseIndicatorHistoryRecord,
   type AbuseIndicatorRecord,
   type AbuseIndicatorStatus,
-  type AdminPermission,
   type UserProfile,
 } from "../api";
 
@@ -66,7 +65,7 @@ export default function AdminAbuseIndicatorsPage({
   onBack,
 }: AdminAbuseIndicatorsPageProps) {
   const [indicators, setIndicators] = useState<AbuseIndicatorRecord[]>([]);
-  const [permissions, setPermissions] = useState<AdminPermission[]>([]);
+  const { permissions } = useAdminWorkspace();
   const [statusFilter, setStatusFilter] = useState<AbuseIndicatorStatus | "">(
     "open",
   );
@@ -99,14 +98,10 @@ export default function AdminAbuseIndicatorsPage({
     let active = true;
     async function load(): Promise<void> {
       try {
-        const [currentPermissions, currentIndicators] = await Promise.all([
-          getMyAdminPermissions(accessToken),
-          getAdminAbuseIndicators(accessToken, {
+        const currentIndicators = await getAdminAbuseIndicators(accessToken, {
             status: statusFilter || undefined,
-          }),
-        ]);
+          });
         if (active) {
-          setPermissions(currentPermissions);
           setIndicators(currentIndicators);
           setErrorMessage(null);
         }

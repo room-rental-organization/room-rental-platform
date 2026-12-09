@@ -1,4 +1,4 @@
-﻿import { ApiError, type InventoryBulkIssueCode, type InventoryBulkRegistrationError, type InventoryBulkRegistrationRequest } from "../api";
+﻿import { ApiError, type InventoryBulkIssueCode, type InventoryBulkRegistrationError, type InventoryBulkRegistrationRequest, type InventoryBulkRegistrationResponse } from "../api";
 import { suggestRoomReference, validRoomReference } from "./inventoryRegistrationFields";
 
 export const MAX_BULK_ROOMS = 30;
@@ -109,11 +109,24 @@ export function describeBulkFailure(error: unknown, wasUncertain: boolean): Atte
   return { message, issues, uncertain: uncertain || verify, verify, signIn: status === 401 };
 }
 
-export function buildBulkRequest(rooms: (RoomFields & { requestId: (fields: RoomFields) => string })[]): InventoryBulkRegistrationRequest {
+type RoomProfileFields = RoomFields & Pick<InventoryBulkRegistrationRequest["rooms"][number], "advertisement_defaults">;
+
+export function validRoomRegistration(
+  result: InventoryBulkRegistrationResponse, request: InventoryBulkRegistrationRequest, propertyId: number,
+): boolean {
+  return result?.property_id === propertyId && result.requested_count === request.rooms.length
+    && result.created_count + result.replayed_count === result.requested_count
+    && Array.isArray(result.rooms) && result.rooms.length === result.requested_count
+    && result.rooms.every((room) => room.property_id === propertyId
+      && room.membership_state === "confirmed" && Number.isSafeInteger(room.rentable_space_id))
+    && new Set(result.rooms.map((room) => room.rentable_space_id)).size === result.requested_count;
+}
+
+export function buildBulkRequest(rooms: (RoomProfileFields & { requestId: (fields: RoomProfileFields) => string })[]): InventoryBulkRegistrationRequest {
   return {
     confirmed: true,
     rooms: rooms.map((room) => {
-      const fields = normalizedRoom(room);
+      const fields = { ...normalizedRoom(room), ...(room.advertisement_defaults && { advertisement_defaults: room.advertisement_defaults }) };
       return { ...fields, client_request_id: room.requestId(fields) };
     }),
   };

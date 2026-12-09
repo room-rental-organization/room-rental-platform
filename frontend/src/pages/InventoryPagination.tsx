@@ -23,6 +23,7 @@ export function Pagination({
   onPrevious,
   onNext,
   label,
+  disabled = false,
 }: {
   page: number;
   nextCursor: number | null;
@@ -30,6 +31,7 @@ export function Pagination({
   onPrevious: () => void;
   onNext: (cursor: number) => void;
   label: string;
+  disabled?: boolean;
 }) {
   if (!hasPaged && nextCursor === null) return null;
   return (
@@ -37,8 +39,8 @@ export function Pagination({
       <button
         className="secondary-button"
         type="button"
-        onClick={() => { if (page > 1) onPrevious(); }}
-        aria-disabled={page === 1}
+        onClick={() => { if (!disabled && page > 1) onPrevious(); }}
+        aria-disabled={disabled || page === 1}
       >
         Previous
       </button>
@@ -46,8 +48,8 @@ export function Pagination({
       <button
         className="secondary-button"
         type="button"
-        onClick={() => { if (nextCursor !== null) onNext(nextCursor); }}
-        aria-disabled={nextCursor === null}
+        onClick={() => { if (!disabled && nextCursor !== null) onNext(nextCursor); }}
+        aria-disabled={disabled || nextCursor === null}
       >
         Next
       </button>

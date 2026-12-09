@@ -1,11 +1,13 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Literal
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.whatsapp_privacy import redact_phone_numbers
+from app.services.rental_state_token import BUSINESS_ZONE
 from app.models.amenity import Amenity
 from app.models.listing import Listing
 from app.models.rental_interest import RentalInterest, RentalInterestOpportunity
@@ -24,6 +26,7 @@ from app.repositories.rental_interest_repository import (
 from app.schemas.rental_interest import (
     InterestOpportunityRequest,
     InterestOpportunityResponse,
+    PublicInterestOpportunityResponse,
     InterestOpportunitySummary,
     RentalInterestCreateRequest,
     RentalInterestLandlordResponse,
@@ -108,25 +111,34 @@ class RentalInterestService:
             settings.rental_interest_max_submissions_per_day
         )
 
-    def list_public_opportunities(self) -> list[InterestOpportunityResponse]:
+    def list_public_opportunities(self) -> list[PublicInterestOpportunityResponse]:
         opportunities = self._interests.list_public_opportunities()
         latest_decisions = self._listings.get_latest_moderation_decisions(
             [opportunity.listing_id for opportunity in opportunities],
         )
-        responses: list[InterestOpportunityResponse] = []
-        seen_listing_ids: set[int] = set()
+        eligible_by_listing: dict[int, RentalInterestOpportunity] = {}
         for opportunity in opportunities:
-            if opportunity.listing_id in seen_listing_ids:
-                continue
-            if not self._is_eligible_listing(
-                opportunity.listing,
-                latest_decisions.get(opportunity.listing_id),
-            ):
-                continue
-            seen_listing_ids.add(opportunity.listing_id)
-            responses.append(
-                self._opportunity_response(opportunity, eligible=True),
+            if self._is_eligible_listing(opportunity.listing, latest_decisions.get(opportunity.listing_id)):
+                eligible_by_listing.setdefault(opportunity.listing_id, opportunity)
+
+        selected = list(eligible_by_listing.values())
+        active_counts = self._interests.count_registered_for([item.opportunity_id for item in selected])
+        today = datetime.now(BUSINESS_ZONE).date()
+        responses: list[PublicInterestOpportunityResponse] = []
+        for opportunity in selected:
+            summary = self._opportunity_summary(opportunity)
+            availability = self._opportunity_availability(
+                opportunity, active_counts.get(opportunity.opportunity_id, 0), today, eligible=True,
             )
+            can_register = availability == "open" or (availability == "full" and opportunity.waitlist_enabled)
+            responses.append(PublicInterestOpportunityResponse(
+                **summary.model_dump(exclude={"address", "available_units"}),
+                address=summary.area_name,
+                status=opportunity.status,
+                availability_status=availability,
+                waitlist_enabled=opportunity.waitlist_enabled,
+                public_action="register_interest" if can_register else None,
+            ))
         return responses
 
     def list_for_landlord(
@@ -935,7 +947,7 @@ class RentalInterestService:
         return self._is_eligible_listing(
             listing,
             latest_decisions.get(listing.listing_id),
-        )
+        ) and self._interests.listing_allows_interest(listing.listing_id)
 
     @classmethod
     def _is_eligible_listing(
@@ -964,13 +976,15 @@ class RentalInterestService:
     @staticmethod
     def _opportunity_summary(
         opportunity: RentalInterestOpportunity,
+        *,
+        public_location: bool = False,
     ) -> InterestOpportunitySummary:
         listing = opportunity.listing
         return InterestOpportunitySummary(
             opportunity_id=opportunity.opportunity_id,
             listing_id=listing.listing_id,
             listing_title=listing.title,
-            address=listing.address,
+            address=listing.area.name if public_location else listing.address,
             area_name=listing.area.name,
             room_type=listing.room_type,
             monthly_rent=listing.monthly_rent,
@@ -983,28 +997,33 @@ class RentalInterestService:
             ),
         )
 
+    @classmethod
+    def _opportunity_availability(
+        cls,
+        opportunity: RentalInterestOpportunity,
+        active_count: int,
+        today: date,
+        *,
+        eligible: bool,
+    ) -> Literal["open", "full", "closed"]:
+        if (
+            not eligible
+            or opportunity.status != cls.OPEN_OPPORTUNITY_STATUS
+            or (opportunity.available_until is not None and opportunity.available_until < today)
+        ):
+            return "closed"
+        return "full" if active_count >= opportunity.max_active_registrations else "open"
+
     def _opportunity_response(
         self,
         opportunity: RentalInterestOpportunity,
         *,
         eligible: bool,
     ) -> InterestOpportunityResponse:
-        active_registration_count = self._interests.count_registered(
-            opportunity.opportunity_id,
+        active_registration_count = self._interests.count_registered(opportunity.opportunity_id)
+        availability_status = self._opportunity_availability(
+            opportunity, active_registration_count, datetime.now(BUSINESS_ZONE).date(), eligible=eligible,
         )
-        if (
-            not eligible
-            or opportunity.status != self.OPEN_OPPORTUNITY_STATUS
-            or (
-                opportunity.available_until is not None
-                and opportunity.available_until < date.today()
-            )
-        ):
-            availability_status = "closed"
-        elif active_registration_count >= opportunity.max_active_registrations:
-            availability_status = "full"
-        else:
-            availability_status = "open"
         return InterestOpportunityResponse(
             **self._opportunity_summary(opportunity).model_dump(),
             status=opportunity.status,
@@ -1021,10 +1040,12 @@ class RentalInterestService:
     def _tenant_response(
         self,
         interest: RentalInterest,
+        *,
+        public_location: bool = True,
     ) -> RentalInterestTenantResponse:
         return RentalInterestTenantResponse(
             interest_id=interest.interest_id,
-            opportunity=self._opportunity_summary(interest.opportunity),
+            opportunity=self._opportunity_summary(interest.opportunity, public_location=public_location),
             expected_move_in_date=interest.expected_move_in_date,
             expected_duration_months=interest.expected_duration_months,
             monthly_budget=interest.monthly_budget,
@@ -1050,7 +1071,7 @@ class RentalInterestService:
         self,
         interest: RentalInterest,
     ) -> RentalInterestLandlordResponse:
-        tenant_response = self._tenant_response(interest)
+        tenant_response = self._tenant_response(interest, public_location=False)
         score, reasons = self._compatibility(interest)
         return RentalInterestLandlordResponse(
             **tenant_response.model_dump(),

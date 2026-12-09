@@ -130,6 +130,7 @@ class RentalInterestServiceTests(unittest.TestCase):
         self.assertEqual(result.interest_id, 42)
         self.assertEqual(result.status, "active")
         self.assertEqual(result.opportunity.opportunity_id, 31)
+        self.assertEqual(result.opportunity.address, "Central")
         self.service._interests.lock_tenant.assert_called_once_with(6)
         self.service._interests.get_opportunity.assert_called_once_with(
             31,
@@ -153,22 +154,23 @@ class RentalInterestServiceTests(unittest.TestCase):
             service_calls.index(call.get_opportunity(31, for_update=True)),
         )
 
-    def test_public_opportunity_includes_registration_capacity(self) -> None:
+    def test_public_opportunity_omits_private_capacity_and_exact_address(self) -> None:
         self.service._interests.list_public_opportunities.return_value = [
             self.opportunity,
         ]
-        self.service._interests.count_registered.return_value = 1
-        self.service._interests.count_status.return_value = 3
+        self.service._interests.count_registered_for.return_value = {31: 1}
 
         opportunities = self.service.list_public_opportunities()
 
+        self.service._interests.count_registered_for.assert_called_once_with([31])
+        self.service._interests.count_registered.assert_not_called()
+        self.service._interests.count_status.assert_not_called()
+
         self.assertEqual(len(opportunities), 1)
-        self.assertEqual(opportunities[0].max_active_registrations, 1)
-        self.assertEqual(opportunities[0].active_registration_count, 1)
-        self.assertEqual(opportunities[0].waitlist_count, 3)
+        self.assertFalse({"max_active_registrations", "active_registration_count", "waitlist_count", "available_units"} & opportunities[0].model_dump().keys())
         self.assertEqual(opportunities[0].availability_status, "full")
         self.assertTrue(opportunities[0].waitlist_enabled)
-        self.assertEqual(opportunities[0].address, "Main Road")
+        self.assertEqual(opportunities[0].address, "Central")
 
     def test_landlord_opportunities_use_the_opportunity_repository_query(
         self,

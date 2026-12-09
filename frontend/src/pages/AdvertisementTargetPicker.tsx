@@ -5,12 +5,12 @@ import AppLink from "../components/AppLink";
 import { Pagination, usePageCursor } from "./InventoryPagination";
 import { isEligibleAdvertisementRoom, readAdvertisementSources } from "./advertisementDuplication";
 import { errorStatus, registrationError } from "./inventoryRegistrationFields";
-import { duplicateAdvertisementPath, listingManagementPath } from "./inventoryRoutes";
+import { createAdvertPath, duplicateAdvertisementPath, listingManagementPath, PROPERTIES_PATH } from "./inventoryRoutes";
 import { type InventoryResult, useInventoryQuery } from "./useInventoryQuery";
 
 type Props = {
   accessToken: string;
-  sourceId: number;
+  sourceId?: number;
   onNavigate: (path: string) => void;
   onSignOut: () => void;
 };
@@ -64,7 +64,7 @@ function TargetRooms({ accessToken, sourceId, onNavigate, onSignOut, propertyId 
             <ul className="advertisement-target-list">
               {eligible.map((room) => (
                 <li key={room.rentable_space_id}>
-                  <AppLink className="inventory-link" href={duplicateAdvertisementPath(room.rentable_space_id, sourceId)} onNavigate={onNavigate}>
+                  <AppLink className="inventory-link" href={sourceId === undefined ? createAdvertPath(room.rentable_space_id) : duplicateAdvertisementPath(room.rentable_space_id, sourceId)} onNavigate={onNavigate}>
                     {room.name}
                   </AppLink>
                 </li>
@@ -99,7 +99,7 @@ function TargetProperties(props: Props) {
               ))}
             </select>
           </label>
-          {query.result.data.items.length === 0 && <p>No active properties on this page.</p>}
+          {query.result.data.items.length === 0 && <p>No active properties on this page. <AppLink href={PROPERTIES_PATH} onNavigate={props.onNavigate}>Go to My Properties</AppLink></p>}
           <Pagination page={pager.page} hasPaged={pager.hasPaged} nextCursor={query.result.data.next_cursor}
             onPrevious={() => { setPropertyId(null); pager.previous(); }}
             onNext={(cursor) => { setPropertyId(null); pager.next(cursor); }} label="Target property pages" />
@@ -110,7 +110,16 @@ function TargetProperties(props: Props) {
   );
 }
 
-export default function AdvertisementTargetPicker(props: Props) {
+export function ChooseAdvertisementRoom(props: Omit<Props, "sourceId">) {
+  return (
+    <section className="inventory-panel inventory-registration landlord-form" aria-label="Choose a room to advertise">
+      <p>Choose a registered room to prepare a draft using its saved details.</p>
+      <TargetProperties {...props} />
+    </section>
+  );
+}
+
+export default function AdvertisementTargetPicker(props: Props & { sourceId: number }) {
   const read = useCallback((signal: AbortSignal) => readAdvertisementSources(props.accessToken, signal), [props.accessToken]);
   const query = useInventoryQuery(read);
   const source = query.result.status === "success" ? query.result.data.find((item) => item.id === props.sourceId) : undefined;

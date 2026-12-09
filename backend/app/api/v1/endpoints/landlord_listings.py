@@ -31,7 +31,7 @@ from app.schemas.landlord_performance_analytics import (
     LandlordPerformanceAnalyticsResponse,
 )
 from app.schemas.listing import LandlordListingResponse
-from app.services.inventory_service import InventoryConflictError, InventoryNotFoundError
+from app.services.inventory_service import InventoryConflictError, InventoryNotFoundError, InventoryStaleVersionError
 from app.services.landlord_dashboard_service import (
     LandlordBusinessDashboardService,
 )
@@ -48,6 +48,7 @@ from app.services.landlord_performance_analytics_service import (
     LandlordPerformanceRangeError,
 )
 from app.services.photo_storage import (
+    photo_content_matches_type,
     PhotoStorageConfigurationError,
     PhotoStorageError,
 )
@@ -77,19 +78,6 @@ def get_landlord_performance_analytics_service(
     db: Session = Depends(get_db),
 ) -> LandlordPerformanceAnalyticsService:
     return LandlordPerformanceAnalyticsService(db)
-
-
-def _photo_content_matches_type(content_type: str, content: bytes) -> bool:
-    if content_type == "image/jpeg":
-        return content.startswith(b"\xff\xd8\xff")
-    if content_type == "image/png":
-        return content.startswith(b"\x89PNG\r\n\x1a\n")
-    return (
-        content_type == "image/webp"
-        and len(content) >= 12
-        and content[:4] == b"RIFF"
-        and content[8:12] == b"WEBP"
-    )
 
 
 @router.get(
@@ -197,16 +185,21 @@ def create_listing(
     service: LandlordListingService = Depends(get_landlord_listing_service),
 ) -> LandlordListingResponse:
     draft = ListingCreateRequest.model_validate(
-        changes.model_dump(exclude={"rentable_space_id"}),
+        changes.model_dump(exclude={"rentable_space_id", "rentable_space_version"}),
     )
     try:
         if changes.rentable_space_id is None:
+            if changes.rentable_space_version is not None:
+                raise HTTPException(422, "A room must be supplied with its version.")
             return service.create_listing(current_landlord.user_id, draft)
         return service.create_listing(
             current_landlord.user_id,
             draft,
             rentable_space_id=changes.rentable_space_id,
+            **({"expected_version": changes.rentable_space_version} if changes.rentable_space_version is not None else {}),
         )
+    except InventoryStaleVersionError:
+        raise HTTPException(412, "This room changed. Refresh and review it before saving.") from None
     except InventoryNotFoundError:
         raise HTTPException(404, "Inventory resource not found.") from None
     except InventoryConflictError as exc:
@@ -389,7 +382,7 @@ def upload_listing_photo(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 detail="The image must be 10 MB or smaller.",
             )
-        if not _photo_content_matches_type(photo.content_type, content):
+        if not photo_content_matches_type(photo.content_type, content):
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 detail="The uploaded file does not match its image type.",

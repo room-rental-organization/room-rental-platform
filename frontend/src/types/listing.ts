@@ -29,6 +29,8 @@ export type Listing = {
   deposit_amount: string | number;
   address: string;
   date_available: string;
+  effective_availability_date?: string | null;
+  availability_source?: "vacancy" | "legacy_advertisement";
   status: string;
   availability_status?: "available" | "reserved" | "occupied";
   created_at: string;

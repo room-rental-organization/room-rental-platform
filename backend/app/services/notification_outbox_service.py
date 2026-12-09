@@ -189,6 +189,10 @@ class NotificationOutboxService:
         ):
             return
 
+        if get_settings().strict_publication_enabled and not self._listings.strict_publication_allows_opening(
+            listing.listing_id, vacancy.availability_date, self._now(),
+        ):
+            return
         matched_search_ids = (
             self._saved_searches.matching_search_ids_for_vacancy(
                 vacancy,
@@ -554,6 +558,10 @@ class NotificationOutboxService:
         ):
             return
 
+        if get_settings().strict_publication_enabled and not self._listings.strict_publication_allows_opening(
+            listing.listing_id, vacancy.availability_date, self._now(),
+        ):
+            return
         tenant_id = saved_search.tenant_id
         event_created_at = event.created_at or self._now()
         in_app_ids = self._preference_user_ids(
@@ -627,6 +635,10 @@ class NotificationOutboxService:
         ):
             return
 
+        if get_settings().strict_publication_enabled and not self._listings.strict_publication_allows_opening(
+            listing.listing_id, vacancy.availability_date, now,
+        ):
+            return
         offset = 0
         while True:
             profiles = self._profiles.list_eligible_profiles(

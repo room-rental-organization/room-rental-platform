@@ -1,0 +1,20 @@
+.inherited-advertisement-location {
+  background: #f0f5f1;
+  border: 1px solid #dce7df;
+  border-radius: 10px;
+  color: #294d3e;
+  display: grid;
+  gap: 4px;
+  margin-bottom: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 12px 14px;
+}
+
+.inherited-advertisement-location p {
+  margin: 0;
+}
+
+.inherited-advertisement-location .inventory-link {
+  justify-self: start;
+}

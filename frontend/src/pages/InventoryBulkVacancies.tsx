@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError, createMyUpcomingVacancies, getMyInventoryRooms,
-  type InventoryRoomRead, type UpcomingVacancyBatch, type UpcomingVacancyResult,
+  type InventoryProperty, type InventoryRoomRead, type UpcomingVacancyBatch, type UpcomingVacancyResult,
   type VacancyPreparation,
 } from "../api";
 import AppLink from "../components/AppLink";
 import { Pagination, usePageCursor } from "./InventoryPagination";
 import { focusedVacancyPath, propertyPath } from "./inventoryRoutes";
 import { useInventoryQuery } from "./useInventoryQuery";
+import type { Area } from "../types/listing";
+import PropertyAdvertisementLocation from "./PropertyAdvertisementLocation";
+import { findPropertyLocality } from "./propertyLocality";
 import "./InventoryBulkAdvertisements.css";
 
 type Props = {
   accessToken: string;
-  propertyId: number;
-  propertyName: string;
+  property: InventoryProperty;
+  areas?: Area[];
   onNavigate: (path: string) => void;
   onSignOut: () => void;
   onSaved?: () => void;
@@ -78,10 +81,14 @@ function validRent(value: string) {
 }
 
 function effective(target: Target, defaults: Terms): Terms {
-  return { ...defaults, ...target.overrides };
+  return {
+    availability_date: target.overrides.availability_date ?? defaults.availability_date,
+    monthly_rent: target.overrides.monthly_rent ?? (defaults.monthly_rent
+      || target.room.advertisement_defaults?.monthly_rent || target.room.rental_state?.listing_monthly_rent || ""),
+  };
 }
 
-function validResult(result: UpcomingVacancyResult, request: UpcomingVacancyBatch, propertyId: number) {
+export function validVacancyBatchResult(result: UpcomingVacancyResult, request: UpcomingVacancyBatch, propertyId: number) {
   const count = request.targets.length;
   if (!result || result.property_id !== propertyId || result.client_request_id !== request.client_request_id
     || result.requested_count !== count || !Array.isArray(result.vacancies) || result.vacancies.length !== count
@@ -94,7 +101,8 @@ function validResult(result: UpcomingVacancyResult, request: UpcomingVacancyBatc
     && entry.listing_id === request.targets[index].listing_id);
 }
 
-export default function InventoryBulkVacancies({ accessToken, propertyId, propertyName, onNavigate, onSignOut, onSaved }: Props) {
+export default function InventoryBulkVacancies({ accessToken, property, areas, onNavigate, onSignOut, onSaved }: Props) {
+  const { property_id: propertyId } = property;
   const [step, setStep] = useState<"select" | "terms" | "review">("select");
   const [targets, setTargets] = useState<Target[]>([]);
   const [defaults, setDefaults] = useState<Terms>(emptyTerms);
@@ -141,7 +149,7 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
   function validateTerms() {
     const problems = [];
     if (!defaults.availability_date) problems.push("Choose a shared availability date.");
-    if (!validRent(defaults.monthly_rent)) problems.push(labels.invalid_monthly_rent);
+    if (defaults.monthly_rent && !validRent(defaults.monthly_rent)) problems.push(labels.invalid_monthly_rent);
     for (const target of targets) {
       const preview = target.room.vacancy_preparation;
       const terms = effective(target, defaults);
@@ -192,14 +200,18 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
     const active = lifetime.current?.signal;
     if (!active || inFlight.current) return;
     if (!retry && (!confirmed || stale || !targets.length || !validateTerms())) return;
+    const requestDefaults = retry?.defaults ?? { ...defaults, monthly_rent: defaults.monthly_rent || effective(targets[0], defaults).monthly_rent };
     const payload: UpcomingVacancyBatch = retry ?? {
-      client_request_id: crypto.randomUUID(), confirmed: true, defaults: { ...defaults },
-      targets: targets.map(({ room, overrides }) => {
+      client_request_id: crypto.randomUUID(), confirmed: true, defaults: requestDefaults,
+      targets: targets.map((target) => {
+        const { room } = target;
         const preview = room.vacancy_preparation!;
+        const rent = effective(target, defaults).monthly_rent;
+        const overrides = { ...target.overrides, ...(rent !== requestDefaults.monthly_rent && { monthly_rent: rent }) };
         return {
           rentable_space_id: room.rentable_space_id, listing_id: preview.listing_id!,
           expected_room_version: preview.room_version, expected_rental_state: preview.reviewed_rental_state!,
-          ...(Object.keys(overrides).length ? { overrides: { ...overrides } } : {}),
+          ...(Object.keys(overrides).length ? { overrides } : {}),
         };
       }),
     };
@@ -210,7 +222,7 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
     try {
       const result = await createMyUpcomingVacancies(accessToken, propertyId, payload, active);
       if (active.aborted) return;
-      if (!validResult(result, payload, propertyId)) throw new Error("Unrecognized vacancy creation result");
+      if (!validVacancyBatchResult(result, payload, propertyId)) throw new Error("Unrecognized vacancy creation result");
       setSaved(result);
       setPending(null);
       onSaved?.();
@@ -243,7 +255,7 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
         <h2 id="vacancy-step-heading" ref={heading} tabIndex={-1}>
           {saved ? "Upcoming vacancy results" : step === "select" ? "Select rooms" : step === "terms" ? "Set availability and rent" : "Review and confirm"}
         </h2>
-        <p className="draft-context">{propertyName}</p>
+        <PropertyAdvertisementLocation property={property} area={findPropertyLocality(areas ?? [], property)} onNavigate={onNavigate} />
         {messages.length > 0 && <ul role="alert" className="inventory-feedback">{messages.map((message, index) => <li key={index}>{message}</li>)}</ul>}
         {signedOut && <button type="button" className="secondary-button" onClick={onSignOut}>Sign in again</button>}
         {saved ? (
@@ -306,10 +318,14 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
             <div className="landlord-form draft-field-grid">
               <label>Shared availability date<input type="date" value={defaults.availability_date}
                 onChange={(event) => setDefaults({ ...defaults, availability_date: event.target.value })} /></label>
-              <label>Shared monthly rent (R)<input inputMode="decimal" value={defaults.monthly_rent}
+              <label>Shared monthly rent (R), optional<input inputMode="decimal" value={defaults.monthly_rent}
                 onChange={(event) => setDefaults({ ...defaults, monthly_rent: event.target.value })} /></label>
             </div>
-            {targets.map(({ room, overrides }) => (
+            <p>Leave the shared rent blank to use each room’s saved rent, or its existing advertisement rent if no default was saved.</p>
+            {targets.map((target) => {
+              const { room, overrides } = target;
+              const rent = effective(target, defaults).monthly_rent;
+              return (
               <details key={room.rentable_space_id} className="draft-common">
                 <summary>{room.name} · Room terms</summary>
                 <p className="draft-context">{describe(room.vacancy_preparation)}</p>
@@ -317,6 +333,7 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
                   {fields.map((field) => (
                     <label key={field}>{field === "availability_date" ? "Availability date override" : "Monthly rent override (R)"}
                       <input type={field === "availability_date" ? "date" : "text"} inputMode={field === "monthly_rent" ? "decimal" : undefined}
+                        placeholder={field === "monthly_rent" ? rent : undefined}
                         value={overrides[field] ?? ""} onChange={(event) => {
                           const value = event.target.value;
                           setTargets((current) => current.map((target) => {
@@ -332,7 +349,8 @@ export default function InventoryBulkVacancies({ accessToken, propertyId, proper
                 </div>
                 <button type="button" className="secondary-button" onClick={() => toggle(room)}>Remove {room.name}</button>
               </details>
-            ))}
+              );
+            })}
             <div className="inventory-management">
               <button type="button" className="secondary-button" onClick={() => openStep("select")}>Back to rooms</button>
               <button type="button" className="primary-button" disabled={!targets.length}

@@ -8,8 +8,8 @@ export type RegistrationView =
 
 export type InventoryView =
   | RegistrationView
-  | { kind: "portfolio" | "review" | "missing" }
-  | { kind: "property" | "bulk-rooms" | "bulk-advertisements" | "bulk-vacancies"; propertyId: number }
+  | { kind: "portfolio" | "review" | "missing" | "advertisement-target" }
+  | { kind: "property" | "bulk-rooms" | "bulk-advertisements" | "bulk-vacancies"; propertyId: number; reuseDetails?: true }
   | { kind: "duplicate-target"; sourceId: number };
 
 export function isRegistrationView(view: InventoryView): view is RegistrationView {
@@ -27,6 +27,7 @@ export function matchInventoryPath(path: string): InventoryView | null {
   if (normalized === PROPERTIES_PATH) return { kind: "portfolio" };
   if (!normalized.startsWith(PROPERTIES_PATH + "/")) return null;
   const suffix = normalized.slice(PROPERTIES_PATH.length + 1);
+  if (suffix === "advertisements/prepare") return { kind: "advertisement-target" };
   if (suffix === "review") return { kind: "review" };
   if (suffix === "new") return { kind: "property-new" };
   const [first, second, third, extra] = suffix.split("/");
@@ -42,6 +43,7 @@ export function matchInventoryPath(path: string): InventoryView | null {
     if (second === "rooms" && third === "new") return { kind: "room-new", propertyId };
     if (second === "rooms" && third === "similar") return { kind: "room-new", propertyId, similar: true };
     if (second === "rooms" && third === "bulk") return { kind: "bulk-rooms", propertyId };
+    if (second === "rooms" && third === "copy") return { kind: "bulk-rooms", propertyId, reuseDetails: true };
     if (second === "advertisements" && third === "prepare") return { kind: "bulk-advertisements", propertyId };
     if (second === "vacancies" && third === "prepare") return { kind: "bulk-vacancies", propertyId };
   }
@@ -84,6 +86,10 @@ export function propertyPath(propertyId: number) {
 
 export function bulkRoomRegistrationPath(propertyId: number) {
   return propertyPath(propertyId) + "/rooms/bulk";
+}
+
+export function chooseAdvertisementRoomPath() {
+  return PROPERTIES_PATH + "/advertisements/prepare";
 }
 
 export function bulkAdvertisementsPath(propertyId: number) {

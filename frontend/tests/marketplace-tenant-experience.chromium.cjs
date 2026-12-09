@@ -12,6 +12,16 @@ const out = process.env.INVENTORY_SMOKE_SCREENSHOT_DIR;
 const browserPath = process.env.CHROMIUM_EXECUTABLE;
 if (!browserPath) throw Error("Set CHROMIUM_EXECUTABLE to a local Chromium executable.");
 const profilePrefix = "ux03-marketplace-tenant-smoke-";
+const radiusFixture = process.argv.includes("--radius-fixture");
+const supportFixture = process.argv.includes("--support-layout");
+const futureInterestFixture = process.argv.includes("--future-interest-layout");
+let futureInterestState = "no_rooms";
+const supportPosts = [];
+let supportRequest = null;
+let supportHistoryUnavailable = true;
+const radiusCursors = [];
+let releaseBasePage;
+const basePageGate = new Promise((release) => { releaseBasePage = release; });
 const fixtureErrors = [];
 const submitted = []; const calls = []; let saved = false, searches = [], trustFail = true, mapFail = true, amenityFail = false;
 const stamp = "2026-12-08T10:00:00Z";
@@ -24,6 +34,22 @@ const listing = { listing_id: 12, area_id: 3, area_name: "Parkview", title: "Wil
   deposit_amount: "1500.00", address: "Synthetic Parkview address", date_available: "2026-12-15",
   status: "active", availability_status: "available", created_at: stamp, updated_at: stamp,
   photos: [], amenities: ["Parking"] };
+const opportunity = {
+  opportunity_id: 61, listing_id: listing.listing_id, listing_title: listing.title,
+  address: "", area_name: listing.area_name, room_type: listing.room_type,
+  monthly_rent: listing.monthly_rent, amenities: [], available_from: "2027-01-15",
+  available_until: null, available_units: 1, expected_rental_duration_months: 12,
+  status: "open", availability_status: "open", max_active_registrations: 5,
+  active_registration_count: 0, waitlist_count: 0, waitlist_enabled: true,
+};
+const registration = {
+  interest_id: 81, tenant_name: "Synthetic Future Tenant", opportunity,
+  expected_move_in_date: "2027-02-01", expected_duration_months: 12,
+  monthly_budget: "4000.00", preferred_room_type: "single_room", required_amenities: [],
+  status: "active", reservation_confirmed: false, registered_at: stamp,
+  expires_at: "2027-02-01T10:00:00Z", history: [], compatibility_score: 90,
+  compatibility_reasons: ["Rent is within budget."],
+};
 const vacancy = { vacancy_id: 21, listing_id: 12, availability_date: "2026-12-15", monthly_rent: "3500.00",
   status: "open", expires_at: null, completed_at: null, created_at: stamp, updated_at: stamp };
 const landlord = { user_id: 1, full_name: "Fixture Landlord", email: "landlord@example.test", roles: ["landlord"], created_at: stamp };
@@ -52,15 +78,49 @@ const server = createServer(async (req, res) => {
     const token = (req.headers.authorization ?? "").replace(/^Bearer /, "");
     calls.push([req.method,path,searchParams.get("offset")]);
     if (path === "/api/v1/auth/login" && req.method === "POST") return json(res,{access_token:"fixture-tenant",token_type:"bearer"});
-    if (path === "/api/v1/listings") {
-      const offset = Number(searchParams.get("offset"));
-      assert.equal(searchParams.get("limit"),"50");
-      res.setHeader("X-Has-More", offset === 0 ? "true" : "false");
-      if (offset === 0) return json(res, [listing,{...listing,listing_id:14,title:"Parkview Studio",room_type:"self_contained",monthly_rent:"4400.00",has_map_location:false},
+    if (supportFixture && path === "/api/v1/support/cases") {
+      if (token !== "fixture-landlord" && token !== "fixture-tenant") return json(res, {}, 401);
+      if (req.method === "GET") {
+        if (token === "fixture-landlord" && supportHistoryUnavailable) {
+          supportHistoryUnavailable = false;
+          return json(res, { detail: "History is temporarily unavailable." }, 503);
+        }
+        return json(res, token === "fixture-landlord" && supportRequest ? [supportRequest] : []);
+      }
+      assert.equal(token, "fixture-landlord");
+      let raw = "";
+      for await (const chunk of req) raw += chunk.toString();
+      const payload = JSON.parse(raw);
+      supportPosts.push(payload);
+      if (supportPosts.length === 1) return json(res, { detail: "The request could not be saved. Try again." }, 503);
+      supportRequest = {
+        ...payload, case_id: 34, status: "open", created_at: stamp, updated_at: stamp, resolution_note: null,
+      };
+      return json(res, supportRequest, 201);
+    }
+    if (path === "/api/v1/listings/search") {
+      assert.equal(searchParams.get("limit"), "50");
+      assert.equal(searchParams.has("offset"), false);
+      if (radiusFixture && searchParams.has("radius_km")) {
+        assert.equal(searchParams.get("radius_km"), "5");
+        assert.equal(searchParams.get("latitude"), "-26.16");
+        const cursor = searchParams.get("cursor");
+        radiusCursors.push(cursor);
+        if (cursor !== null) assert.equal(cursor, "radius-next");
+        const item = { ...listing, listing_id: cursor ? 72 : 71, title: cursor ? "Second nearby room" : "First nearby room" };
+        return json(res, { items:[item], has_more: cursor === null, next_cursor: cursor === null ? "radius-next" : null });
+      }
+      if (radiusFixture) await basePageGate;
+      const locality = searchParams.get("locality");
+      const rosebank = {...listing, listing_id:51, title:"Rosebank Courtyard Room", area_name:"Rosebank", address:"Synthetic Rosebank area"};
+      if (locality === "Rosebank" || searchParams.get("cursor") === "fixture-next") {
+        return json(res, {items:[rosebank], has_more:false, next_cursor:null});
+      }
+      if (locality) return json(res, {items:[], has_more:false, next_cursor:null});
+      return json(res, {items:[listing,{...listing,listing_id:14,title:"Parkview Studio",room_type:"self_contained",monthly_rent:"4400.00",has_map_location:false},
         {...listing,listing_id:15,title:"Oak Street Room",monthly_rent:"2950.00"},
-        ...Array.from({length:47},(_,i)=>({...listing,listing_id:100+i,title:"Parkview Room " + (i+4)}))]);
-      assert.equal(offset,50);
-      return json(res,[{...listing,listing_id:51,title:"Rosebank Courtyard Room",area_name:"Rosebank",address:"Synthetic Rosebank area"}]);
+        ...Array.from({length:47},(_,i)=>({...listing,listing_id:100+i,title:"Parkview Room " + (i+4)}))],
+        has_more:true, next_cursor:"fixture-next"});
     }
     if (path === base + "/saved-listings") return json(res,saved?[listing]:[]);
     if (path === base + "/saved-listings/12") {
@@ -84,15 +144,22 @@ const server = createServer(async (req, res) => {
       lead_id:72,contact_request_id:22,listing_id:12,listing_title:listing.title,listing_address:"Parkview",
       stage:"VIEWING_SCHEDULED",dispute_status:"none",rented_at:null,created_at:stamp,updated_at:stamp
     }]:[]);
-    if (path === base + "/conversations") return json(res,token==="fixture-tenant"?[{conversation_id:81,contact_request_id:22,created_at:stamp}]:[]);
+    if (path === base + "/conversation-summaries") return json(res, {
+      items: token === "fixture-tenant" ? [{
+        conversation_id:81, contact_request_id:22, created_at:stamp, accommodation_title:listing.title,
+        counterpart_name:"Morgan", latest_preview:"Would Saturday morning suit you for a viewing?",
+        latest_activity_at:stamp, unread:true,
+      }] : [],
+      next_cursor:null,
+    });
     if (path === "/api/v1/conversations/81/messages") return token==="fixture-tenant" ? json(res,[{
       message_id:90,conversation_id:81,sender_id:1,content:"Would Saturday morning suit you for a viewing?",status:"sent",sent_at:stamp,read_at:null
     }]) : json(res,{},404);
     if (path === "/api/v1/interest-opportunities") return json(res,[{
       opportunity_id:61,listing_id:12,listing_title:listing.title,area_name:listing.area_name,address:"",
       room_type:listing.room_type,monthly_rent:listing.monthly_rent,amenities:[],available_from:"2027-01-15",
-      available_until:null,available_units:1,expected_rental_duration_months:12,status:"open",availability_status:"open",
-      max_active_registrations:4,active_registration_count:1,waitlist_count:0,waitlist_enabled:true
+      available_until:null,expected_rental_duration_months:12,status:"open",availability_status:"open",
+      public_action:"register_interest",waitlist_enabled:true
     }]);
     if (path === "/api/v1/listings/12/map-location") {
       if (mapFail) { mapFail=false; return json(res,{detail:"Synthetic map unavailable"},503); }
@@ -136,7 +203,20 @@ const server = createServer(async (req, res) => {
     if (path === base + "/vacancies/summary") return json(res, {
       total_vacancies: 1, upcoming: 0, open: 1, paused: 0, filled: 0, cancelled: 0, expired: 0,
     });
-    if (path === base + "/listings") return json(res, token === "fixture-landlord" ? [listing] : []);
+    if (futureInterestFixture && path === base + "/interest-opportunities") {
+      assert.equal(token, "fixture-landlord");
+      const published = futureInterestState === "no_registrations" || futureInterestState === "registrations";
+      return json(res, published ? [opportunity] : []);
+    }
+    if (futureInterestFixture && path === base + "/received-rental-interests") {
+      assert.equal(token, "fixture-landlord");
+      const budget = Number(searchParams.get("minimum_budget"));
+      return json(res, futureInterestState === "registrations" && budget <= 4000 ? [registration] : []);
+    }
+    if (path === base + "/listings") {
+      const hasRooms = !futureInterestFixture || futureInterestState !== "no_rooms";
+      return json(res, token === "fixture-landlord" && hasRooms ? [listing] : []);
+    }
     if (path === "/api/v1/listings/12") return json(res, {...listing, date_available:"2026-12-11", has_map_location:true});
     if (path === "/api/v1/listings/12/trust") return json(res, {
       ...trustedListing, active_listing_count: 1, account_created_at: stamp,
@@ -248,6 +328,13 @@ async function run() {
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Runtime.enable");
   await send("Fetch.enable", { patterns: [{ urlPattern: "http*" }] });
+  if (radiusFixture) await send("Page.addScriptToEvaluateOnNewDocument", { source: String.raw`(() => {
+    class FixtureAutocomplete extends HTMLElement {}
+    customElements.define('fixture-address-picker', FixtureAutocomplete);
+    window.google = { maps: { importLibrary: (name) => Promise.resolve(
+      name === 'places' ? { PlaceAutocompleteElement: FixtureAutocomplete } : {},
+    ) } };
+  })();` });
 
   async function evaluate(expression) {
     const data = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -331,9 +418,134 @@ async function run() {
   }
   await viewport(1440,1000);
   await navigate("/");
+  if (futureInterestFixture) {
+    await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-landlord')");
+    async function openFutureInterest(state) {
+      futureInterestState = state;
+      await navigate("/");
+      await navigate("/landlord#future");
+      await until("Boolean(document.querySelector('#opportunity-management-heading'))", "future interest workspace");
+    }
+
+    await openFutureInterest("no_rooms");
+    await has("Get a room ready to accept interest");
+    assert.equal(await evaluate("document.querySelector('.future-interest-empty a').getAttribute('href')"), "/landlord/rooms");
+    assert.equal(await evaluate("document.querySelectorAll('#landlord-primary-navigation [aria-current=page]').length"), 1);
+    assert.equal(await evaluate("document.querySelector('#landlord-primary-navigation [aria-current=page]').getAttribute('aria-label')"), "Tenants");
+    const point = await evaluate(`(() => {
+      const rect = document.querySelector('#landlord-primary-navigation [aria-label=Messages]').getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    assert.equal(await evaluate("document.querySelector('#landlord-primary-navigation a:hover').getAttribute('aria-label')"), "Messages");
+    assert.ok(await evaluate(`getComputedStyle(document.querySelector('#landlord-primary-navigation a:hover')).backgroundColor
+      !== getComputedStyle(document.querySelector('#landlord-primary-navigation [aria-current=page]')).backgroundColor`));
+    assert.equal(await evaluate("document.querySelector('.future-interest-filters') === null"), true);
+    await widths("future interest with no advertisement");
+
+    await openFutureInterest("no_window");
+    await has("No future availability is open yet.");
+    await click("button", "Set future availability");
+    await until("Boolean(document.querySelector('#future-interest .rental-interest-form'))", "availability editor");
+
+    await openFutureInterest("no_registrations");
+    await has("No tenant interest yet.");
+    assert.equal(await evaluate("document.querySelector('.future-interest-filters') === null"), true);
+
+    await openFutureInterest("registrations");
+    await has("Synthetic Future Tenant");
+    assert.ok(await evaluate(`document.querySelector('#received-rental-interests-heading')
+      .compareDocumentPosition(document.querySelector('#opportunity-management-heading')) & Node.DOCUMENT_POSITION_FOLLOWING`));
+    assert.equal(await evaluate("document.querySelector('.future-interest-filters').open"), false);
+    await widths("future interest with registrations");
+    await viewport(390, 844, true);
+    await click(".future-interest-filters summary", "Filters");
+    await fill(".future-interest-filters input[type=number]", "5000");
+    await click("button", "Apply filters");
+    await has("No registrations match these filters.");
+    await click("button", "Clear filters");
+    await has("Synthetic Future Tenant");
+    await click("button", "Manage future availability");
+    assert.equal(await evaluate("document.activeElement.id"), "opportunity-management-heading");
+    assert.equal(await evaluate("location.hash"), "#future");
+    assert.deepEqual(fixtureErrors, []);
+    assert.deepEqual(exceptions, []);
+    console.log("Future interest empty states, registration filters, availability and navigation passed on desktop and mobile.");
+    return;
+  }
+  if (supportFixture) {
+    await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-landlord')");
+    await navigate("/support");
+    await has("Support requests");
+    await has("Your support requests could not be loaded.");
+    await click("button", "Retry requests");
+    await has("You have not submitted a support request yet.");
+    await widths("support");
+    const layout = `(() => {
+      const topic = document.querySelector('.support-form-fields select').getBoundingClientRect();
+      const subject = document.querySelector('input[name=subject]').getBoundingClientRect();
+      const details = document.querySelector('textarea[name=details]').getBoundingClientRect();
+      return { topic: topic.y, subject: subject.y, subjectLeft: subject.left, topicRight: topic.right, details: details.y, height: details.height };
+    })()`;
+    let fields = await evaluate(layout);
+    assert.ok(Math.abs(fields.topic - fields.subject) <= 1 && fields.subjectLeft > fields.topicRight);
+    assert.ok(fields.details > fields.subject && fields.height >= 125);
+    await viewport(390, 844, true);
+    fields = await evaluate(layout);
+    assert.ok(fields.topic < fields.subject && fields.subject < fields.details);
+    await fill("input[name=subject]", "Fixture account support");
+    await evaluate(`(() => {
+      const textarea = document.querySelector('textarea[name=details]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Please help me with this synthetic request.');
+      textarea.dispatchEvent(new Event('input', { bubbles:true }));
+    })()`);
+    await click("button", "Submit support request");
+    await has("The request could not be saved. Try again.");
+    assert.equal(await evaluate("document.querySelector('input[name=subject]').value"), "Fixture account support");
+    await click("button", "Submit support request");
+    await has("Your support request has been submitted.");
+    await has("Fixture account support");
+    assert.equal(supportPosts.length, 2);
+    assert.deepEqual(supportPosts[0], supportPosts[1]);
+    await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-tenant')");
+    await navigate("/support");
+    await has("You have not submitted a support request yet.");
+    assert.ok(!(await evaluate("document.body.innerText")).includes("Fixture account support"));
+    assert.deepEqual(fixtureErrors, []);
+    assert.deepEqual(exceptions, []);
+    console.log("Support layout, request retry, history, and account separation passed on desktop and mobile.");
+    return;
+  }
+  if (radiusFixture) {
+    await click(".filter-toggle", "Filters +");
+    await click("button", "Find a location on Maps");
+    await until("Boolean(document.querySelector('fixture-address-picker'))", "synthetic location picker");
+    await evaluate(`(() => {
+      const event = new Event("gmp-select");
+      event.placePrediction = { toPlace: () => ({
+        id: "synthetic-public-place",
+        formattedAddress: "Parkview",
+        location: { toJSON: () => ({ lat: -26.16, lng: 28.02 }) },
+        fetchFields: async () => {},
+      }) };
+      document.querySelector("fixture-address-picker").dispatchEvent(event);
+    })()`);
+    for (let attempt = 0; attempt < 60 && radiusCursors.length === 0; attempt++) await delay(25);
+    assert.deepEqual(radiusCursors, [null]);
+    releaseBasePage();
+    await has("First nearby room");
+    await click("button", "Load more rooms");
+    await has("Second nearby room");
+    assert.deepEqual(radiusCursors, [null, "radius-next"]);
+    assert.deepEqual(fixtureErrors, []);
+    assert.deepEqual(exceptions, []);
+    console.log("A delayed base page left the radius request and its pagination cursor intact.");
+    return;
+  }
   await has("Willow Garden Room");
   const initialRequests = calls.slice();
-  assert.equal(initialRequests.filter(([,path])=>path==="/api/v1/listings").length,1);
+  assert.equal(initialRequests.filter(([,path])=>path==="/api/v1/listings/search").length,1);
+  assert.ok(!initialRequests.some(([,path])=>path==="/api/v1/listings"));
   assert.ok(!initialRequests.some(([,path])=>path==="/api/v1/amenities" || path.endsWith("map-location")));
   const searchColors = await evaluate("(() => { const button = Array.from(document.querySelectorAll('button')).find(node => node.textContent.trim() === 'Apply filters'); const style = getComputedStyle(button); return [style.color, style.backgroundColor]; })()");
   const searchContrast = contrast(...searchColors);
@@ -342,14 +554,15 @@ async function run() {
   await screenshot("desktop-marketplace");
   await viewport(390,844,true);
   await screenshot("mobile-marketplace");
-  await fill("#room-location","Rosebank");
-  await click("button","Apply filters");
-  await has("No matches in the rooms loaded so far.");
-  await until("document.activeElement.id === 'room-results'", "focus moves to the results after Apply");
-  await until("location.search.includes('Rosebank')","location filter in address bar");
-  assert.equal(calls.filter(([,path])=>path==="/api/v1/listings").length,1);
   await click("button","Load more rooms");
   await has("Rosebank Courtyard Room");
+  await fill("#room-location","Rosebank");
+  await click("button","Apply filters");
+  await until("document.activeElement.id === 'room-results'", "focus moves to the results after Apply");
+  await until("location.search.includes('Rosebank')","location filter in address bar");
+  await has("Rosebank Courtyard Room");
+  await until("!document.body.innerText.includes('Willow Garden Room')","server filters the complete catalogue");
+  assert.ok(!calls.some(([,path])=>path==="/api/v1/listings"));
   await has("All pages for this search are loaded.");
   await fill("#room-location","No such suburb");
   await click("button","Apply filters");
@@ -434,6 +647,7 @@ async function run() {
   await has("Notification preferences");
   await navigate("/conversations?conversation_id=81");
   await has("Would Saturday morning suit you for a viewing?");
+  await has("Morgan");
   await widths("tenant messages");
   await viewport(390,844,true);
   await screenshot("mobile-tenant-messages");

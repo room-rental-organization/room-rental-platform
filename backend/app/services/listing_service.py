@@ -1,7 +1,10 @@
 from collections.abc import Sequence
+from datetime import datetime, timezone
 import math
 
+from app.core.config import get_settings
 from app.models.listing import Listing
+from app.services.rental_state_token import BUSINESS_ZONE
 from app.repositories.listing_repository import ListingRepository
 from app.schemas.listing import (
     PublicListingResponse,
@@ -110,36 +113,15 @@ class ListingService:
         self,
         listing_id: int,
     ) -> PublicListingResponse | None:
-        listing = self._repository.get_public_by_id(listing_id)
-        if listing is None or not self._is_published(listing):
-            return None
-
-        latest_decisions = self._repository.get_latest_moderation_decisions(
-            [listing.listing_id]
-        )
-        if (
-            latest_decisions.get(listing.listing_id)
-            not in self.PUBLISHED_DECISIONS
-        ):
-            return None
-
-        return self._to_public_response(listing)
+        listing = self._get_published_listing(listing_id)
+        return self._to_public_response(listing) if listing is not None else None
 
     def get_public_listing_location(
         self,
         listing_id: int,
     ) -> PublicListingLocationResponse | None:
-        listing = self._repository.get_public_by_id(listing_id)
-        if listing is None or not self._is_published(listing):
-            return None
-
-        latest_decisions = self._repository.get_latest_moderation_decisions(
-            [listing.listing_id]
-        )
-        if (
-            latest_decisions.get(listing.listing_id)
-            not in self.PUBLISHED_DECISIONS
-        ):
+        listing = self._get_published_listing(listing_id)
+        if listing is None:
             return None
 
         if listing.latitude is not None and listing.longitude is not None:
@@ -156,6 +138,28 @@ class ListingService:
             approximate_longitude=round(longitude, 2),
         )
 
+    def _get_published_listing(self, listing_id: int) -> Listing | None:
+        if get_settings().strict_publication_enabled:
+            return self._repository.get_strict_public_listing(listing_id, tuple(self.PUBLISHED_DECISIONS), datetime.now(timezone.utc))
+        listing = self._repository.get_public_by_id(listing_id)
+        if listing is not None and self._is_published(listing) and self._repository.get_latest_moderation_decisions(
+            [listing.listing_id],
+        ).get(listing.listing_id) in self.PUBLISHED_DECISIONS:
+            listing.public_opening_date = self._open_episode_date(listing)
+            return listing
+        return None
+
+    @staticmethod
+    def _open_episode_date(listing: Listing):
+        now = datetime.now(timezone.utc)
+        for vacancy in getattr(listing, "vacancies", []):
+            expires_at = getattr(vacancy, "expires_at", None)
+            if expires_at is not None and expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if vacancy.status == "open" and (expires_at is None or expires_at > now):
+                return getattr(vacancy, "availability_date", None)
+        return None
+
     @classmethod
     def _is_published(cls, listing: Listing) -> bool:
         listing_is_published = (
@@ -168,10 +172,7 @@ class ListingService:
         vacancies = getattr(listing, "vacancies", [])
         if not vacancies:
             return True
-        return any(
-            getattr(vacancy, "status", None) == "open"
-            for vacancy in vacancies
-        )
+        return cls._open_episode_date(listing) is not None
 
     @staticmethod
     def _to_public_response(
@@ -180,6 +181,14 @@ class ListingService:
         resolved_location: tuple[float, float] | None = None,
     ) -> PublicListingResponse:
         response = PublicListingResponse.model_validate(listing)
+        opening = getattr(listing, "public_opening_date", None)
+        effective = opening or response.date_available
+        response = response.model_copy(update={
+            **({"address": response.area_name or "Locality unavailable"} if getattr(listing, "public_strict_cohort", False) else {}),
+            "effective_availability_date": effective,
+            "availability_source": "vacancy" if opening else "legacy_advertisement",
+            "public_availability_state": "available_now" if effective <= datetime.now(BUSINESS_ZONE).date() else "available_from",
+        })
         if resolved_location is not None:
             latitude, longitude = resolved_location
             return response.model_copy(

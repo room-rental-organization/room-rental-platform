@@ -2,12 +2,15 @@ from datetime import date, datetime, timedelta
 from itertools import count
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.models.amenity import Amenity
 from app.models.area import Area
+from app.models.conversation import Conversation, ConversationParticipant, Message
 from app.models.assistant import AssistantConversation, AssistantMessage
 from app.models.contact_request import ContactRequest
 from app.models.inventory import Property, RentableSpace
@@ -18,15 +21,17 @@ from app.models.notification_outbox_event import NotificationOutboxEvent
 from app.models.security_audit import SecurityAuditEvent
 from app.models.tenant_rental_profile import TenantRentalProfile
 from app.models.trust_verification import TrustVerificationRequest
+from app.models.user import User
 from app.models.vacancy import Occupancy, Vacancy
 from app.models.vacancy_match_exposure import VacancyMatchExposure
-from app.schemas.inventory import ListingLinkRequest, RentableSpaceCreate
+from app.schemas.inventory import ListingLinkRequest
 from app.schemas.landlord_listing import ListingCreateRequest
 from app.schemas.vacancy import VacancyCompletionRequest, VacancyCreateRequest
 from app.services.assistant_service import AssistantService
 from app.services.inventory_service import InventoryConflictError, InventoryService
 from app.services.landlord_listing_service import LandlordListingService
 from app.services.tenant_rental_profile_service import TenantRentalProfileService
+from app.services.rental_state_token import BUSINESS_ZONE
 from app.services.vacancy_matching_service import VacancyMatchingService
 from app.services.vacancy_service import VacancyService, VacancyStateError
 
@@ -48,9 +53,11 @@ DAY = date(2026, 12, 7)
 
 @pytest.fixture(autouse=True)
 def sqlite_legacy_identities():
-    # These two older tables use PostgreSQL bigint identity without a SQLite variant.
+    # These older tables use PostgreSQL bigint identity without a SQLite variant.
     listing_ids = count(5000)
     message_ids = count(5000)
+    request_ids = count(8000)
+    conversation_ids = count(9000)
 
     def assign_listing_id(_mapper, _connection, item):
         if item.listing_id is None:
@@ -60,12 +67,24 @@ def sqlite_legacy_identities():
         if item.message_id is None:
             item.message_id = next(message_ids)
 
+    def assign_request_id(_mapper, _connection, item):
+        if item.request_id is None:
+            item.request_id = next(request_ids)
+
     event.listen(Listing, "before_insert", assign_listing_id)
+    def assign_conversation_id(_mapper, _connection, item):
+        if item.conversation_id is None:
+            item.conversation_id = next(conversation_ids)
+
+    event.listen(ContactRequest, "before_insert", assign_request_id)
+    event.listen(Conversation, "before_insert", assign_conversation_id)
     event.listen(AssistantMessage, "before_insert", assign_message_id)
     try:
         yield
     finally:
         event.remove(Listing, "before_insert", assign_listing_id)
+        event.remove(ContactRequest, "before_insert", assign_request_id)
+        event.remove(Conversation, "before_insert", assign_conversation_id)
         event.remove(AssistantMessage, "before_insert", assign_message_id)
 
 
@@ -104,6 +123,192 @@ def link_path(space):
 def link(api, space, listing, *, version='"1"', owner=1, **changes):
     headers = auth(owner, **({"If-Match": version} if version is not None else {}))
     return api.post(link_path(space), json={"listing_id": listing, "confirmed": True, **changes}, headers=headers)
+
+
+def test_b1_profiles_survive_new_client_and_keep_registration_atomic(api, inventory_engine, monkeypatch):
+    with Session(inventory_engine) as db:
+        db.add(Amenity(amenity_id=1, name="Wi-Fi"))
+        db.commit()
+    private_address = "27 Synthetic Lane"
+    parent = post_property(
+        api, private_address=private_address, facility_ids=[1],
+        location={"source": "google_street_selection", "google_place_id": "synthetic-place-id"},
+    )
+    declarations = []
+    for label, room_type, rent, number in (
+        ("Sharing", "shared_room", "3900", 5), ("Single", "single_room", "2500", 3),
+    ):
+        for index in range(1, number + 1):
+            room = space_input(
+                name=f"{label} {index}", space_key=f"{label.lower()}-{index}",
+                advertisement_defaults={
+                    "room_type": room_type, "monthly_rent": rent, "deposit_amount": "0",
+                    "description": f"{label} furnished room", "amenity_ids": [1],
+                },
+            )
+            room.pop("confirmed")
+            declarations.append(room)
+    path = f"{PROPERTIES}/{parent}/rentable-spaces/bulk"
+    payload = {"confirmed": True, "rooms": declarations}
+    declarations[-1]["advertisement_defaults"]["amenity_ids"] = [999]
+    assert api.post(path, json=payload, headers=auth()).status_code == 422
+    assert api.get(f"{PROPERTIES}/{parent}/summary", headers=auth()).json()["active_managed_spaces"] == 0
+    declarations[-1]["advertisement_defaults"]["amenity_ids"] = [1]
+    created = api.post(path, json=payload, headers=auth())
+    assert created.status_code == 201, created.text
+    assert api.post(path, json=payload, headers=auth()).status_code == 200
+    declarations[-1]["advertisement_defaults"]["description"] = "Changed intent"
+    assert api.post(path, json=payload, headers=auth()).status_code == 409
+    room = created.json()["rooms"][6]
+    room_id = room["rentable_space_id"]
+    original_listing = create_advert(api, rentable_space_id=room_id, address="Fixture Area")
+    assert api.get(LISTINGS_API).json() == []
+    other_room_id = created.json()["rooms"][7]["rentable_space_id"]
+    with TestClient(api.app) as returning:
+        owner_property = returning.get(f"{PROPERTIES}/{parent}", headers=auth()).json()
+        assert owner_property["location"]["google_place_id"] == "synthetic-place-id"
+        assert owner_property["facility_ids"] == [1]
+        defaults = returning.get(f"{SPACES}/{other_room_id}", headers=auth()).json()["advertisement_defaults"]
+        assert defaults["room_type"] == "single_room"
+        assert defaults["pricing_basis"] == "whole_room_month"
+        assert returning.get(f"{SPACES}/{room_id}", headers=auth(2)).status_code == 404
+        listing = create_advert(returning, rentable_space_id=other_room_id, address="Fixture Area",
+                                google_place_id=owner_property["location"]["google_place_id"],
+                                monthly_rent=defaults["monthly_rent"], deposit_amount=defaults["deposit_amount"],
+                                room_type=defaults["room_type"], description="Reviewed separately for this advertisement.")
+        assert returning.get(f"{LISTINGS_API}/{listing}").status_code == 404
+        own_advertisements = returning.get("/api/v1/users/me/listings", headers=auth()).json()
+        draft = next(ad for ad in own_advertisements if ad["listing_id"] == listing)
+        assert draft["address"] == "Fixture Area" and draft["google_place_id"] == "synthetic-place-id"
+        assert draft["latitude"] is None and draft["longitude"] is None
+        assert private_address not in str(draft)
+        assert returning.get(f"{SPACES}/{other_room_id}", headers=auth()).json()["advertisement_defaults"] == defaults
+    with Session(inventory_engine) as db:
+        assert all(space.publication_policy == "confirmed_opening" for space in db.scalars(select(RentableSpace)))
+        for model in (Vacancy, Occupancy, NotificationOutboxEvent):
+            assert db.scalar(select(func.count()).select_from(model)) == 0
+
+    monkeypatch.setattr(get_settings(), "strict_publication_enabled", True)
+    today = datetime.now(BUSINESS_ZONE).date()
+    with Session(inventory_engine) as db:
+        db.get(Listing, original_listing).status = "active"
+        db.add(ListingModeration(moderation_id=1, listing_id=original_listing, admin_id=1, decision="approved"))
+        db.add(TenantRentalProfile(
+            tenant_id=3, minimum_budget=2000, maximum_budget=4000,
+            preferred_room_type="single_room", expected_move_in_date=today,
+            expected_duration_months=12, participation_status="active",
+            consent_version=TenantRentalProfileService.CURRENT_CONSENT_VERSION,
+            consented_at=datetime.now(), preferred_locations=[db.get(Area, 1)],
+        ))
+        tenant = db.get(User, 3)
+        tenant.phone_verified_at = datetime.now()
+        tenant.phone_verified_expires_at = datetime.now() + timedelta(days=30)
+        db.add(TrustVerificationRequest(
+            request_id=1, user_id=3, verification_type="tenant_identity", status="approved",
+            evidence_statement="Synthetic evidence", expires_at=datetime.now() + timedelta(days=30),
+        ))
+        db.commit()
+        assert api.get(f"{LISTINGS_API}/{original_listing}").status_code == 404
+        vacancy_service = VacancyService(db)
+        terms = VacancyCreateRequest(availability_date=today, monthly_rent=2700)
+        first = vacancy_service.create(original_listing, 1, terms, today=today)
+        assert first.status == "upcoming"
+        assert api.get(LISTINGS_API).json() == []
+        vacancy_service.open(first.vacancy_id, 1, today=today)
+        assert api.get(f"{LISTINGS_API}/{original_listing}").json()["effective_availability_date"] == today.isoformat()
+        matches = VacancyMatchingService(db).find_for_tenant(3, limit=10, offset=0, today=today)
+        assert [match.listing_id for match in matches.items] == [original_listing]
+        enquiry = api.post(f"{LISTINGS_API}/{original_listing}/contact-requests", headers=auth(3))
+        assert enquiry.status_code == 201, enquiry.text
+        lead = db.scalar(select(Lead).where(Lead.contact_request_id == enquiry.json()["request_id"]))
+        lead.stage = "INTERESTED"
+        db.commit()
+        completed = vacancy_service.complete(
+            first.vacancy_id, 1, VacancyCompletionRequest(tenant_id=3, move_in_date=today, lead_id=lead.lead_id),
+        )
+        assert db.get(Lead, lead.lead_id).stage == "RENTED"
+        assert completed.occupancy.listing_id == original_listing
+        assert api.get(f"{LISTINGS_API}/{original_listing}").status_code == 404
+        assert VacancyMatchingService(db).find_for_tenant(3, limit=10, offset=0, today=today).items == []
+        occupancy = db.get(Occupancy, completed.occupancy.occupancy_id)
+        occupancy.move_out_date = today
+        db.commit()
+        subsequent = vacancy_service.create(original_listing, 1, terms, today=today)
+        vacancy_service.open(subsequent.vacancy_id, 1, today=today)
+        assert subsequent.vacancy_id != first.vacancy_id
+        assert db.get(Listing, original_listing).rentable_space_id == room_id
+        assert api.get(f"{LISTINGS_API}/{original_listing}").status_code == 200
+        assert api.get(f"{PROPERTIES}/{parent}/summary", headers=auth()).json()["active_managed_spaces"] == 8
+
+
+def test_b1_strict_search_uses_the_opening_and_filter_bound_cursor(api, inventory_engine, monkeypatch):
+    monkeypatch.setattr(get_settings(), "strict_publication_enabled", True)
+    parent = post_property(api, private_address="27 Private Lane")
+    room = create_space(api, parent)
+    assert api.post(LISTINGS_API, json=listing_input(), headers=auth()).status_code == 409
+    listing = create_advert(api, rentable_space_id=room, address="27 Private Lane",
+                            latitude=-26.2, longitude=28.0)
+    now = datetime.now(BUSINESS_ZONE).date()
+    opening = now - timedelta(days=1)
+    with Session(inventory_engine) as db:
+        strict = db.get(Listing, listing)
+        strict.status = "active"
+        db.add(ListingModeration(moderation_id=1, listing_id=listing, admin_id=1, decision="approved"))
+        db.commit()
+    assert api.get(f"{LISTINGS_API}/{listing}").status_code == 404
+    with Session(inventory_engine) as db:
+        db.add(Vacancy(listing_id=listing, status="open",
+                       availability_date=opening, monthly_rent="2400"))
+        for remote_id in (5100, 5101):
+            db.add(Listing(listing_id=remote_id, landlord_id=1, area_id=1,
+                           **{k: v for k, v in listing_input(address="Fixture Area").items()
+                              if k not in {"area_id", "date_available"}},
+                           status="active", date_available=opening, latitude=-26.2, longitude=28.0))
+            db.flush()
+            db.add(ListingModeration(moderation_id=remote_id, listing_id=remote_id, admin_id=1, decision="approved"))
+        db.commit()
+    params = {"limit": 1, "locality": "Fixture", "available_by": now.isoformat(),
+              "latitude": -26.2, "longitude": 28, "radius_km": 5, "sort": "rent_asc"}
+    first = api.get(f"{LISTINGS_API}/search", params=params)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert result["has_more"] and result["items"][0]["listing_id"] == listing
+    assert result["items"][0]["effective_availability_date"] == opening.isoformat()
+    assert result["items"][0]["address"] == "Fixture Area"
+    detail = api.get(f"{LISTINGS_API}/{listing}").json()
+    assert detail["availability_source"] == "vacancy"
+    second = api.get(f"{LISTINGS_API}/search", params={**params, "cursor": result["next_cursor"]}).json()
+    assert second["items"][0]["listing_id"] == 5100
+    assert api.get(f"{LISTINGS_API}/search", params={
+        **params, "min_rent": 1500, "cursor": result["next_cursor"],
+    }).status_code == 422
+    with Session(inventory_engine) as db:
+        db.scalar(select(Vacancy).where(Vacancy.listing_id == listing)).status = "paused"
+        db.commit()
+    assert api.get(f"{LISTINGS_API}/{listing}").status_code == 404
+
+
+def test_b1_inbox_summaries_are_bounded_and_participant_scoped(api, inventory_engine):
+    listing = create_advert(api, title="Safe room", address="27 Fixture Road")
+    with Session(inventory_engine) as db:
+        db.add(ContactRequest(request_id=15, listing_id=listing, tenant_id=3, status="approved"))
+        db.flush()
+        db.add(Conversation(conversation_id=20, contact_request_id=15))
+        db.flush()
+        db.add_all([ConversationParticipant(conversation_id=20, user_id=user_id) for user_id in (1, 3)])
+        db.add(Message(message_id=21, conversation_id=20, sender_id=3, status="sent",
+                       content="Please use test@example.test for the enquiry."))
+        db.commit()
+    endpoint = "/api/v1/users/me/conversation-summaries"
+    result = api.get(endpoint, params={"limit": 1}, headers=auth())
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "private, no-store"
+    page = result.json()
+    assert page["next_cursor"] is None
+    assert page["items"][0]["accommodation_title"] == "Safe room"
+    assert page["items"][0]["unread"] is True
+    assert "test@example.test" not in page["items"][0]["latest_preview"]
+    assert api.get(endpoint, params={"conversation_id": 20}, headers=auth(2)).json()["items"] == []
 
 
 def test_explicit_link_preserves_listing_and_records_audited_version(api, inventory_engine):
@@ -277,6 +482,7 @@ def test_opt_in_creation_remains_draft_and_public_contract_unchanged(api, invent
     private_keys = {
         "property_id", "rentable_space_id", "private_address", "space_key", "landlord_id",
         "active_managed_spaces", "spaces_with_open_vacancies", "spaces_with_current_occupancies",
+        "spaces_without_recorded_rental_status",
     }
     for row in (public[0], public_detail, *api.get("/api/v1/users/me/listings", headers=auth()).json()):
         assert not private_keys.intersection(row)
@@ -286,6 +492,27 @@ def test_opt_in_creation_remains_draft_and_public_contract_unchanged(api, invent
     assert summary["linked_spaces"] == 1
     assert summary["unlinked_spaces"] == 7
     assert summary["spaces_with_open_vacancies"] == summary["spaces_with_current_occupancies"] == 0
+
+    # A separate HTTP client has no registration form state. These values come from
+    # database-backed routes and explicitly show the current persistence boundary.
+    next_room = next(room["rentable_space_id"] for room in rooms if room["space_key"] == "sg-03")
+    with TestClient(api.app) as returning:
+        assert returning.get(f"{PROPERTIES}/{parent}").status_code == 401
+        property_read = returning.get(f"{PROPERTIES}/{parent}", headers=auth())
+        assert property_read.status_code == 200
+        assert property_read.json()["private_address"] == private_address
+        assert property_read.json()["area_id"] == 1
+        assert "facilities" not in property_read.json()
+        assert "google_place_id" not in property_read.json()
+        room_read = returning.get(f"{SPACES}/{next_room}", headers=auth())
+        assert room_read.status_code == 200
+        assert room_read.json()["space_key"] == "sg-03"
+        assert room_read.json()["listing_id"] is None
+        assert room_read.json()["rental_state"]["listing_monthly_rent"] is None
+        assert "defaults" not in room_read.json()
+        assert returning.get(f"{PROPERTIES}/{parent}", headers=auth(2)).status_code == 404
+        assert returning.get(f"{SPACES}/{next_room}", headers=auth(2)).status_code == 404
+
     with Session(inventory_engine) as db:
         assert db.scalar(select(func.count()).select_from(NotificationOutboxEvent)) == 0
     assert api.patch(f"{LISTINGS_API}/{legacy}", json={"rentable_space_id": space}, headers=auth()).status_code == 422

@@ -1,11 +1,15 @@
 from collections.abc import Sequence
+from datetime import date, datetime, timezone
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, defer, selectinload
+from sqlalchemy import and_, func, or_, select, true
+from sqlalchemy.orm import Session, defer, selectinload, with_expression
 
+from app.core.config import get_settings
+from app.models.inventory import Property, RentableSpace
 from app.models.listing import Listing, ListingPhoto
 from app.models.listing_moderation import ListingModeration
-from app.models.vacancy import Vacancy
+from app.models.vacancy import Occupancy, Vacancy
+from app.services.rental_state_token import business_date
 
 
 class ListingRepository:
@@ -47,13 +51,53 @@ class ListingRepository:
         )
         return list(self._db.scalars(statement).all())
 
-    def list_public_listings(
-        self,
-        published_decisions: Sequence[str],
-        *,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> list[Listing]:
+    @staticmethod
+    def public_opening_date(now: datetime):
+        return (
+            select(Vacancy.availability_date)
+            .where(Vacancy.listing_id == Listing.listing_id, Vacancy.status == "open",
+                   or_(Vacancy.expires_at.is_(None), Vacancy.expires_at > now))
+            .order_by(Vacancy.vacancy_id)
+            .limit(1)
+            .correlate(Listing)
+            .scalar_subquery()
+        )
+
+    @staticmethod
+    def strict_inventory_visible(opening, now: datetime, *, allow_future_interest: bool = False):
+        today = business_date(now)
+        occupied = select(Occupancy.listing_id).where(
+            Occupancy.listing_id == Listing.listing_id,
+            Occupancy.move_in_date <= today,
+            or_(Occupancy.move_out_date.is_(None), Occupancy.move_out_date > today),
+        ).correlate(Listing).exists()
+        opening_is_valid = true() if allow_future_interest else and_(opening <= today, ~occupied)
+        active = select(RentableSpace.rentable_space_id).outerjoin(
+            Property, and_(Property.property_id == RentableSpace.property_id,
+                           Property.landlord_id == RentableSpace.landlord_id),
+        ).where(RentableSpace.rentable_space_id == Listing.rentable_space_id,
+                RentableSpace.landlord_id == Listing.landlord_id,
+                RentableSpace.archived_at.is_(None),
+                or_(RentableSpace.property_id.is_(None),
+                    and_(Property.property_id.is_not(None), Property.archived_at.is_(None))),
+                or_(RentableSpace.publication_policy == "legacy",
+                    and_(Property.property_id.is_not(None), opening_is_valid))).correlate(Listing, Vacancy).exists()
+        return or_(Listing.rentable_space_id.is_(None), active)
+
+    def strict_publication_allows_opening(self, listing_id: int, opening: date, now: datetime) -> bool:
+        return bool(self._db.scalar(select(Listing.listing_id).where(
+            Listing.listing_id == listing_id, self.strict_inventory_visible(opening, now),
+        )))
+
+    @staticmethod
+    def strict_cohort():
+        return select(RentableSpace.rentable_space_id).where(
+            RentableSpace.rentable_space_id == Listing.rentable_space_id,
+            RentableSpace.landlord_id == Listing.landlord_id,
+            RentableSpace.publication_policy == "confirmed_opening",
+        ).correlate(Listing).exists()
+
+    def public_statement(self, published_decisions: Sequence[str], now: datetime):
         latest_decision = (
             select(ListingModeration.decision)
             .where(ListingModeration.listing_id == Listing.listing_id)
@@ -70,18 +114,12 @@ class ListingRepository:
             .where(Vacancy.listing_id == Listing.listing_id)
             .exists()
         )
-        has_open_vacancy = (
-            select(Vacancy.vacancy_id)
-            .where(
-                Vacancy.listing_id == Listing.listing_id,
-                Vacancy.status == "open",
-            )
-            .exists()
-        )
+        opening = self.public_opening_date(now)
         statement = (
             select(Listing)
             .options(
                 defer(Listing.rentable_space_id),
+                with_expression(Listing.public_opening_date, opening),
                 selectinload(Listing.photos),
                 selectinload(Listing.amenities),
             )
@@ -89,9 +127,27 @@ class ListingRepository:
                 Listing.status == "active",
                 Listing.availability_status == "available",
                 latest_decision.in_(published_decisions),
-                or_(~has_vacancies, has_open_vacancy),
+                or_(~has_vacancies, opening.is_not(None)),
             )
-            .order_by(Listing.created_at.desc(), Listing.listing_id.desc())
+        )
+        if get_settings().strict_publication_enabled:
+            statement = statement.where(self.strict_inventory_visible(opening, now)).options(
+                with_expression(Listing.public_strict_cohort, self.strict_cohort()),
+            )
+        return statement
+
+    def get_strict_public_listing(self, listing_id: int, published_decisions: Sequence[str], now: datetime):
+        return self._db.scalar(self.public_statement(published_decisions, now).where(Listing.listing_id == listing_id))
+
+    def list_public_listings(
+        self,
+        published_decisions: Sequence[str],
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Listing]:
+        statement = self.public_statement(published_decisions, datetime.now(timezone.utc)).order_by(
+            Listing.created_at.desc(), Listing.listing_id.desc(),
         )
         if limit is not None:
             statement = statement.limit(limit)

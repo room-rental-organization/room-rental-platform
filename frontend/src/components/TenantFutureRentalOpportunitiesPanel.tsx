@@ -4,7 +4,7 @@ import {
   getAmenities,
   getMyRentalInterests,
   getPublicInterestOpportunities,
-  type InterestOpportunity,
+  type PublicInterestOpportunity,
   type RentalInterest,
   type RentalInterestStatus,
 } from "../api";
@@ -60,10 +60,10 @@ export default function TenantFutureRentalOpportunitiesPanel({
   const isLoading = catalogue.result.status === "loading";
   const loadFailed = catalogue.result.status === "error";
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [selectedOpportunity, setSelectedOpportunity] = useState<InterestOpportunity | null>(null);
+  const [selectedOpportunity, setSelectedOpportunity] = useState<PublicInterestOpportunity | null>(null);
 
   function toggleRegistrationForm(
-    opportunity: InterestOpportunity,
+    opportunity: PublicInterestOpportunity,
   ): void {
     setActionNotice(null);
     if (selectedOpportunity?.opportunity_id === opportunity.opportunity_id) {
@@ -171,7 +171,7 @@ export default function TenantFutureRentalOpportunitiesPanel({
                 <div className="rental-interest-opportunity-summary">
                   <p>
                     {roomTypeLabel(opportunity.room_type)} ·{" "}
-                    {opportunity.address} · {opportunity.area_name} ·{" "}
+                    {opportunity.area_name} ·{" "}
                     {formatRent(opportunity.monthly_rent)}/month
                   </p>
                   <p>
@@ -186,18 +186,6 @@ export default function TenantFutureRentalOpportunitiesPanel({
                       {opportunity.expected_rental_duration_months} months
                     </p>
                   )}
-                  <p>
-                    Units available:{" "}
-                    {opportunity.available_units ?? "Not specified"}
-                  </p>
-                  <p>
-                    Active registration capacity:{" "}
-                    {opportunity.active_registration_count}/
-                    {opportunity.max_active_registrations}
-                    {opportunity.waitlist_count > 0
-                      ? ` · ${opportunity.waitlist_count} waitlisted`
-                      : ""}
-                  </p>
                   {opportunity.availability_status === "full" && (
                     <p>
                       Registration capacity is full.

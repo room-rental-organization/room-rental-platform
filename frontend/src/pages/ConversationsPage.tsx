@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 import {
   getConversationMessages,
-  getMyConversations,
+  getConversationSummaries,
   getWhatsAppStatus,
   retryWhatsAppDelivery,
   startWhatsAppVerification,
@@ -45,6 +45,10 @@ export default function ConversationsPage({
   locationSearch = "",
 }: ConversationsPageProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const pagination = useRef<AbortController | null>(null);
   const query = new URLSearchParams(locationSearch);
   const showSettings = query.get("view") === "settings";
   const requestedId = Number(query.get("conversation_id"));
@@ -92,15 +96,20 @@ export default function ConversationsPage({
   useEffect(() => {
     let active = true;
     if (showSettings) return;
+    const controller = new AbortController();
+    setConversations([]);
+    setNextCursor(null);
+    setPageError("");
+    setLoadingPage(false);
     setIsLoadingConversations(true);
     setConversationError(null);
 
     async function loadConversations(): Promise<void> {
       try {
-        const results = await getMyConversations(accessToken);
+        const results = await getConversationSummaries(accessToken, { signal: controller.signal });
         if (active) {
-          setConversations(results);
-
+          setConversations(results.items);
+          setNextCursor(results.next_cursor);
         }
       } catch (error: unknown) {
         if (active) {
@@ -120,8 +129,49 @@ export default function ConversationsPage({
     void loadConversations();
     return () => {
       active = false;
+      controller.abort();
+      pagination.current?.abort();
+      pagination.current = null;
     };
   }, [accessToken, conversationsReloadKey, showSettings]);
+
+  useEffect(() => {
+    if (showSettings || isLoadingConversations || selectedConversationId === null || selectedConversation) return;
+    const controller = new AbortController();
+    void getConversationSummaries(accessToken, { conversationId: selectedConversationId, signal: controller.signal })
+      .then(({ items }) => {
+        if (!controller.signal.aborted && items.length) {
+          setConversations((current) => current.some((item) => item.conversation_id === selectedConversationId)
+            ? current : [items[0], ...current]);
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted) setPageError("This conversation could not be loaded.");
+      });
+    return () => controller.abort();
+  }, [accessToken, isLoadingConversations, selectedConversation, selectedConversationId, showSettings]);
+
+  async function loadOlderConversations() {
+    if (nextCursor === null || pagination.current) return;
+    const controller = new AbortController();
+    pagination.current = controller;
+    setLoadingPage(true);
+    setPageError("");
+    try {
+      const page = await getConversationSummaries(accessToken, { before: nextCursor, signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setConversations((current) => [...current, ...page.items.filter((item) =>
+          !current.some((existing) => existing.conversation_id === item.conversation_id))]);
+        setNextCursor(page.next_cursor);
+      }
+    } catch {
+      if (!controller.signal.aborted) setPageError("Older conversations could not be loaded. Try again.");
+    } finally {
+      if (pagination.current === controller) {
+        pagination.current = null;
+        setLoadingPage(false);
+      }
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -565,11 +615,13 @@ export default function ConversationsPage({
                       </span>
                       <span className="conversation-list-copy">
                         <strong>
-                          Room enquiry
+                          {conversation.counterpart_name || "Room enquiry"}
+                          {conversation.unread && <span> · Unread</span>}
                         </strong>
-                        <time dateTime={conversation.created_at}>
-                          Started{" "}
-                          {formatConversationDate(conversation.created_at)}
+                        {conversation.accommodation_title && <span>{conversation.accommodation_title}</span>}
+                        {conversation.latest_preview && <span>{conversation.latest_preview}</span>}
+                        <time dateTime={conversation.latest_activity_at ?? conversation.created_at}>
+                          {formatConversationDate(conversation.latest_activity_at ?? conversation.created_at)}
                         </time>
                       </span>
                       <span aria-hidden="true" className="conversation-chevron">
@@ -580,6 +632,8 @@ export default function ConversationsPage({
                 ))}
               </ul>
             )}
+            {pageError && <p role="alert">{pageError}</p>}
+            {nextCursor !== null && <button type="button" className="secondary-button" disabled={loadingPage} onClick={() => void loadOlderConversations()}>{loadingPage ? "Loading…" : "Load older conversations"}</button>}
           </section>
 
           <section
@@ -597,9 +651,8 @@ export default function ConversationsPage({
                 <header className="conversation-thread-header">
                   <AppLink className="conversation-back-inbox" href="/conversations" onNavigate={onNavigate}>Back to inbox</AppLink>
                   <div>
-                    <h2>
-                      Room enquiry
-                    </h2>
+                    <h2>{selectedConversation.accommodation_title || "Room enquiry"}</h2>
+                    {selectedConversation.counterpart_name && <p>{selectedConversation.counterpart_name}</p>}
                     <p>
                       Conversation started{" "}
                       {formatConversationDate(selectedConversation.created_at)}
@@ -646,7 +699,7 @@ export default function ConversationsPage({
                         key={message.message_id}
                       >
                         <div className="conversation-message-meta">
-                          <strong>{isOwnMessage ? "You" : "Other participant"}</strong>
+                          <strong>{isOwnMessage ? "You" : selectedConversation.counterpart_name || "Other participant"}</strong>
                           <time dateTime={message.sent_at}>
                             {formatConversationDate(message.sent_at)}
                           </time>

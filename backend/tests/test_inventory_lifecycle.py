@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import event, select
@@ -319,6 +319,7 @@ def test_summaries_count_unique_spaces_and_exclude_unlinked_adverts(api, invento
         "linked_spaces": 4, "unlinked_spaces": 2, "spaces_with_open_vacancies": 1,
         "spaces_with_upcoming_vacancies": 1, "spaces_with_paused_vacancies": 1,
         "spaces_with_current_occupancies": 1, "spaces_without_active_vacancy": 3,
+        "spaces_without_recorded_rental_status": 2,
         "spaces_requiring_reconciliation": 1,
         "unmapped_legacy_listings": 1, "invalid_listing_links": 0, "reconciliation_incomplete": True,
     }
@@ -328,6 +329,40 @@ def test_summaries_count_unique_spaces_and_exclude_unlinked_adverts(api, invento
     assert summary["archived_properties"] == summary["provisional_spaces"] == 0
     assert summary["spaces_with_current_occupancies"] == 1
     assert summary["spaces_without_active_vacancy"] == 2
+    assert summary["spaces_without_recorded_rental_status"] == 1
+    cards = api.get(PROPERTIES, params={"space_counts": True, "archived": False}, headers=auth()).json()["items"]
+    assert cards[0]["space_counts"]["spaces_without_recorded_rental_status"] == 1
+    with Session(inventory_engine) as db:
+        add_occupancy(db, add_vacancy(db, 103), move_in_offset=30)
+        db.commit()
+    future = api.get(PORTFOLIO, headers=auth()).json()
+    assert future["spaces_with_current_occupancies"] == 1
+    assert future["spaces_without_recorded_rental_status"] == 1
+
+
+def test_group_status_requires_a_current_open_vacancy_and_public_moderation(api, inventory_engine):
+    property_id = post_property(api)
+    ids = [create_space(api, property_id, space_key=f"group-status-{i}") for i in range(5)]
+    with Session(inventory_engine) as db:
+        for listing_id, space in enumerate(ids[:4], 100):
+            add_listing(db, space, listing_id=listing_id, status="active")
+        add_vacancy(db, 100, status="open")
+        expired = add_vacancy(db, 101, status="open")
+        expired.availability_date = date.today() - timedelta(days=1)
+        expired.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+        add_occupancy(db, add_vacancy(db, 102))
+        for listing_id in (100, 101, 102):
+            db.add(ListingModeration(moderation_id=listing_id, listing_id=listing_id, admin_id=1, decision="approved"))
+        db.commit()
+
+    result = api.get(SPACES, params={"property_id": property_id, "management_status": True}, headers=auth())
+    assert result.status_code == 200, result.text
+    states = [room["rental_state"] for room in result.json()["items"]]
+    assert [state["confirmed_vacant"] for state in states] == [True, False, False, False, False]
+    assert [state["publicly_advertised"] for state in states] == [True, False, False, False, False]
+    assert states[2]["current_occupancy"] is True
+    assert states[4]["current_occupancy"] is None
+    assert api.get(SPACES, params={"property_id": property_id, "management_status": True}, headers=auth(2)).status_code == 404
 
 
 def test_property_archive_rejects_archived_child_workflow_drift(api, inventory_engine, lifecycle_enabled):

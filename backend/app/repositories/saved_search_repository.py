@@ -1,7 +1,6 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.amenity import Amenity
 from app.models.saved_search import SavedSearch
 
 

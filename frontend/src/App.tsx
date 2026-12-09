@@ -11,22 +11,12 @@ import {
 import AppLink from "./components/AppLink";
 import type { DashboardRole } from "./pages/DashboardPage";
 import { advertisedRoomId, draftListingId, matchDuplicateAdvertisement, matchFocusedVacancyPath, matchInventoryPath } from "./pages/inventoryRoutes";
+import { adminReturnPath } from "./pages/adminRoutes";
 import "./App.css";
 
 const AssistantWidget = lazy(() => import("./components/AssistantWidget"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
-const AdminReportsPage = lazy(() => import("./pages/AdminReportsPage"));
-const AdminLeadDisputesPage = lazy(() => import("./pages/AdminLeadDisputesPage"));
-const AdminTrustDashboardPage = lazy(() => import("./pages/AdminTrustDashboardPage"));
-const AdminModerationDashboardPage = lazy(() => import("./pages/AdminModerationDashboardPage"));
-const AdminOperationsDashboardPage = lazy(() => import("./pages/AdminOperationsDashboardPage"));
-const AdminMarketplaceAnalyticsPage = lazy(() => import("./pages/AdminMarketplaceAnalyticsPage"));
-const AdminUsersPage = lazy(() => import("./pages/AdminUsersPage"));
-const AdminVacanciesPage = lazy(() => import("./pages/AdminVacanciesPage"));
-const AdminAuditEventsPage = lazy(() => import("./pages/AdminAuditEventsPage"));
-const AdminSupportCasesPage = lazy(() => import("./pages/AdminSupportCasesPage"));
-const AdminAbuseIndicatorsPage = lazy(() => import("./pages/AdminAbuseIndicatorsPage"));
-const AdminNotificationOperationsPanel = lazy(() => import("./components/AdminNotificationOperationsPanel"));
+const AdminWorkspace = lazy(() => import("./components/AdminWorkspace"));
 const ConversationsPage = lazy(() => import("./pages/ConversationsPage"));
 const TenantWorkspace = lazy(() => import("./components/TenantWorkspace"));
 const LandlordWorkspace = lazy(() => import("./components/LandlordWorkspace"));
@@ -320,7 +310,10 @@ function App() {
       setSessionNotice(null);
       const returnPath = getTenantReturnPath();
       const landlordReturn = new URLSearchParams(window.location.search).get("returnTo") ?? pathname + search + hash;
-      if (currentProfile.roles.includes("landlord") && isLandlordDestination(landlordReturn)) {
+      const adminReturn = adminReturnPath(landlordReturn, window.location.origin);
+      if (currentProfile.roles.includes("admin") && adminReturn !== null) {
+        navigate(adminReturn);
+      } else if (currentProfile.roles.includes("landlord") && isLandlordDestination(landlordReturn)) {
         navigate(landlordReturn);
       } else {
         navigate(
@@ -490,198 +483,29 @@ function App() {
   ) {
     const page = (
       <SupportCasesPage
+        key={profile.user_id + ":" + accessToken}
         accessToken={accessToken}
         onBack={() =>
           navigate(
             profile.roles.includes("landlord") ? "/landlord" : "/tenant",
           )
         }
-        profile={profile}
       />
     );
     return profile.roles.includes("landlord") ? renderLandlordWorkspace(page) : renderTenantWorkspace(page);
   }
 
-  if (
-    pathname === "/admin/support" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminSupportCasesPage
-        accessToken={accessToken}
-        onBack={() => navigate("/admin")}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/abuse" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminAbuseIndicatorsPage
-        accessToken={accessToken}
-        onBack={() => navigate("/admin")}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/audit" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminAuditEventsPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        onSignOut={handleSignOut}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/users" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminUsersPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        onSignOut={handleSignOut}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/vacancies" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminVacanciesPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        onSignOut={handleSignOut}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/notifications" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <main className="page-shell">
-        <section className="admin-accounts-page">
-          <header className="admin-accounts-header">
-            <div>
-              <p className="eyebrow">ADMIN WORKSPACE · OPERATIONS</p>
-              <h1>Notification operations</h1>
-            </div>
-            <button
-              className="secondary-button"
-              onClick={() => navigate("/admin")}
-              type="button"
-            >
-              Operations home
-            </button>
-          </header>
-          <AdminNotificationOperationsPanel accessToken={accessToken} />
-        </section>
-      </main>
-    );
-  }
-
-  if (
-    pathname === "/admin/analytics" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminMarketplaceAnalyticsPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/leads" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminLeadDisputesPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        onSignOut={handleSignOut}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    (pathname === "/admin/reports" || pathname === "/admin/listings") &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return pathname === "/admin/reports" ? (
-      <AdminReportsPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        onOpenLeadDisputes={() => navigate("/admin/leads")}
-        onSignOut={handleSignOut}
-        profile={profile}
-      />
-    ) : (
-      <AdminModerationDashboardPage
-        accessToken={accessToken}
-        onOpenAdminHome={() => navigate("/admin")}
-        onOpenLeads={() => navigate("/admin/leads")}
-        onOpenNotifications={() => navigate("/admin/notifications")}
-        onOpenReports={() => navigate("/admin/reports")}
-        onOpenTrust={() => navigate("/admin/trust")}
-        onOpenUsers={() => navigate("/admin/users")}
-        onOpenVacancies={() => navigate("/admin/vacancies")}
-        onSignOut={handleSignOut}
-        profile={profile}
-      />
-    );
-  }
-
-  if (
-    pathname === "/admin/trust" &&
-    profile !== null &&
-    accessToken !== null &&
-    profile.roles.includes("admin")
-  ) {
-    return (
-      <AdminTrustDashboardPage
-        accessToken={accessToken}
-        onBackToDashboard={() => navigate("/admin")}
-        profile={profile}
-      />
-    );
+  if ((pathname === "/admin" || pathname.startsWith("/admin/")) && profile !== null && accessToken !== null) {
+    if (!profile.roles.includes("admin")) {
+      return <main className="page-shell workspace-state">
+        <h1>Administrator access required</h1>
+        <p>This workspace is available to administrator accounts.</p>
+        <AppLink href={`/${getDashboardRole(profile.roles)}`} onNavigate={navigate}>Return to your workspace</AppLink>
+      </main>;
+    }
+    return <AdminWorkspace key={profile.user_id + ":" + accessToken} pathname={pathname} accessToken={accessToken}
+      profile={profile} onNavigate={navigate} onSignOut={handleSignOut}
+      onReauthenticate={() => clearSession("/login?expired=1&returnTo=" + encodeURIComponent(adminReturnPath(pathname, window.location.origin) ?? "/admin"))} />;
   }
 
   if (
@@ -785,21 +609,10 @@ function App() {
   if (
     profile !== null &&
     accessToken !== null &&
-    ["tenant", "admin"].includes(pathname.slice(1))
+    pathname === "/tenant"
   ) {
     const dashboardRole = getDashboardRole(profile.roles);
-    if (pathname === `/${dashboardRole}`) {
-      if (dashboardRole === "admin") {
-        return (
-          <AdminOperationsDashboardPage
-            accessToken={accessToken}
-            onNavigate={navigate}
-            onSignOut={handleSignOut}
-            profile={profile}
-          />
-        );
-      }
-
+    if (dashboardRole === "tenant") {
       return renderTenantWorkspace(
         <DashboardPage
           key={accessToken} locationSearch={search}

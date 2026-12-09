@@ -14,6 +14,10 @@ export function changedPropertyFields(before: PropertyFields, after: PropertyFie
     ...(before.name !== after.name ? { name: after.name } : {}),
     ...(before.area_id !== after.area_id ? { area_id: after.area_id } : {}),
     ...(before.private_address !== after.private_address ? { private_address: after.private_address } : {}),
+    ...(after.location !== undefined && JSON.stringify(before.location) !== JSON.stringify(after.location)
+      ? { location: after.location } : {}),
+    ...(after.facility_ids !== undefined && JSON.stringify(before.facility_ids) !== JSON.stringify(after.facility_ids)
+      ? { facility_ids: after.facility_ids } : {}),
   };
 }
 

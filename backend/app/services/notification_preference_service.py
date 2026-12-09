@@ -20,7 +20,6 @@ from app.schemas.rental_interest_notification import (
     NotificationPreferenceChannel,
     NotificationDeliveryScheduleResponse,
     NotificationDeliveryScheduleUpdateRequest,
-    NotificationPreferenceResponse,
     NotificationPreferenceSettingResponse,
     NotificationPreferenceUpdateRequest,
     NotificationPreferencesResponse,

@@ -1,17 +1,20 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer, joinedload, lazyload, selectinload
 
+from app.core.config import get_settings
 from app.models.amenity import Amenity
 from app.models.listing import Listing
+from app.models.vacancy import Vacancy
 from app.models.rental_interest import (
     RentalInterest,
     RentalInterestOpportunity,
     RentalInterestStatusHistory,
 )
 from app.models.user import User
+from app.repositories.listing_repository import ListingRepository
 
 
 ACTIVE_REGISTRATION_STATUSES = (
@@ -90,16 +93,34 @@ class RentalInterestRepository:
             )
         return self._db.scalar(statement)
 
-    # Future-interest reads use listing facts available before the inventory migration.
+    @staticmethod
+    def future_interest_inventory_eligible():
+        eligible = ~select(Vacancy.vacancy_id).where(
+            Vacancy.listing_id == Listing.listing_id, Vacancy.status == "paused",
+        ).correlate(Listing).exists()
+        if get_settings().strict_publication_enabled or get_settings().inventory_lifecycle_enabled:
+            eligible = eligible & ListingRepository.strict_inventory_visible(
+                None, datetime.now(timezone.utc), allow_future_interest=True,
+            )
+        return eligible
+
+    def listing_allows_interest(self, listing_id: int) -> bool:
+        return self._db.scalar(
+            select(Listing.listing_id).where(Listing.listing_id == listing_id, self.future_interest_inventory_eligible()),
+        ) is not None
+
+    # Gate inventory-only SQL for compatibility with databases before the inventory migrations.
     def list_public_opportunities(self) -> list[RentalInterestOpportunity]:
         statement = (
             select(RentalInterestOpportunity)
+            .join(Listing, RentalInterestOpportunity.listing_id == Listing.listing_id)
             .options(
                 joinedload(RentalInterestOpportunity.listing).options(
                     defer(Listing.rentable_space_id),
                     selectinload(Listing.amenities),
                 ),
             )
+            .where(Listing.status == "active", self.future_interest_inventory_eligible())
             .order_by(
                 RentalInterestOpportunity.listing_id,
                 (RentalInterestOpportunity.status != "open").asc(),
@@ -202,6 +223,22 @@ class RentalInterestRepository:
         opportunity_id: int,
     ) -> int:
         return self.count_status(opportunity_id, ACTIVE_REGISTRATION_STATUSES)
+
+    def count_registered_for(self, opportunity_ids: list[int]) -> dict[int, int]:
+        counts: dict[int, int] = {}
+        # Bound the number of bind parameters for SQLite and PostgreSQL clients.
+        for offset in range(0, len(opportunity_ids), 500):
+            ids = opportunity_ids[offset:offset + 500]
+            statement = (
+                select(RentalInterest.opportunity_id, func.count())
+                .where(
+                    RentalInterest.opportunity_id.in_(ids),
+                    RentalInterest.status.in_(ACTIVE_REGISTRATION_STATUSES),
+                )
+                .group_by(RentalInterest.opportunity_id)
+            )
+            counts.update(self._db.execute(statement).tuples().all())
+        return counts
 
     def list_waitlisted(
         self,

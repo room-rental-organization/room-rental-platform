@@ -31,6 +31,7 @@ const rooms = Array.from({ length: 12 }, (_, index) => ({
   property_id: 11, membership_state: "confirmed", kind: "unit", listing_id: 201 + index, archived_at: null,
   row_version: 1, created_at: stamp, updated_at: stamp, rentable_space_id: 101 + index,
   name: "Room " + String(index + 1).padStart(2, "0"), space_key: "room-" + (index + 1),
+  ...(index === 2 && { advertisement_defaults: { monthly_rent: "3850" } }),
 }));
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 function json(response, body, status = 200, headers = {}) {
@@ -296,7 +297,9 @@ async function run() {
   await until("document.querySelector('#auth-heading') !== null", "sign-in page");
   await evaluate("sessionStorage.setItem('room-rental-access-token','fixture-a')");
   await navigate(propertyPath);
-  await click(".inventory-management a", "Prepare Upcoming Vacancies");
+  await click(".inventory-advanced-rooms > summary", "Advanced management");
+  await click(".inventory-management summary", "Vacancies");
+  await click(".inventory-management a", "Prepare upcoming vacancies");
   await has("A first upcoming vacancy would hide this public advertisement");
   assert.ok(await evaluate("document.querySelector(" + JSON.stringify(selectRoom(101)) + ").disabled"));
   await choose(102, true);
@@ -330,21 +333,26 @@ async function run() {
   assert.ok(await evaluate("Boolean(document.querySelector('a[href=\"/landlord/vacancies/1102/from-property/11\"]'))"));
   await screenshot("desktop-replayed-receipt");
   await click("a", "Back to property");
-  await has("Upcoming vacancy");
+  await has("Upcoming vacancies");
 
   await viewport(390, 844, true);
   await navigate(preparePath);
   await has("Existing upcoming vacancy");
   await fitMobile();
   await screenshot("mobile-room-selection");
+  await has("Public locality: Parkview");
   await choose(103);
   await setTerms();
+  await edit('.draft-editor input[inputmode=decimal]', "");
   await review();
+  await has("R 3850");
   await fitMobile();
   await screenshot("mobile-confirmation");
   await confirm();
   await submit();
   await has("Prepared 1 room");
+  assert.equal(JSON.parse(requests.at(-1)).defaults.monthly_rent, "3850");
+  assert.ok(!requests.at(-1).includes(property.private_address));
   await fitMobile();
   await screenshot("mobile-creation-results");
 

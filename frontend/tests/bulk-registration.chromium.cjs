@@ -13,11 +13,19 @@ const tenant = "fixture-tenant";
 const landlordB = "fixture-b";
 const calls = [];
 const propertyFirst = process.argv.includes("--property-first");
+const lifecycleFixture = process.argv.includes("--inventory-lifecycle");
+const groupFixture = process.argv.includes("--group-management");
 const googleFixture = propertyFirst && process.argv.includes("--google-fixture");
+const legacyPropertySave = propertyFirst && process.argv.includes("--legacy-property-save");
 const propertyRequests = [];
 const draftRequests = [];
+const singleAdvertisementRequests = [];
 let createdProperty;
 let draftReceipt;
+let coverSaved = false;
+const updatedRoomDefaults = [];
+const coverFixture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwbzAFAAIOAP3jeuPmAAAAAElFTkSuQmCC', 'base64');
+let registeredLocalityOutage = false;
 const savedRooms = [];
 const batches = [];
 let mode = "create";
@@ -45,6 +53,126 @@ const rooms = Array.from({ length: 13 }, (_, i) => ({
   kind: "unit", space_key: null, listing_id: i === 4 ? null : 201 + i, membership_state: "confirmed",
   archived_at: i === 12 ? stamp : null, row_version: 1, created_at: stamp, updated_at: stamp,
 }));
+const lifecycleProperty = { ...featured[0] };
+const lifecycleListing = {
+  listing_id: 201, area_id: 1, area_name: "Parkview", title: "Garden room",
+  address: "Parkview", description: "Garden room with a private entrance.",
+  room_type: "single_room", monthly_rent: "3500.00", deposit_amount: "1000.00",
+  status: "active", availability_status: "available", date_available: "2027-01-01",
+  created_at: stamp, updated_at: stamp, amenities: [], photos: [],
+};
+const lifecycleRoom = { ...rooms[0] };
+let lifecycleEnabled = false;
+function lifecycleConflict(res, code, message) {
+  return json(res, { detail: { code: "inventory_lifecycle_conflict", blockers: [{ code, message }] } }, 409);
+}
+const managedGroups = new Map([5, 20, 50, 100].map((count) => {
+  const id = 1000 + count;
+  const defaults = { room_type: "single_room", monthly_rent: "3200", deposit_amount: "500", description: "Room with shared kitchen", amenity_ids: [1] };
+  const groupRooms = Array.from({ length: count }, (_, index) => {
+    const occupied = index === 0;
+    const vacant = index === 1;
+    const linked = index < 3;
+    return { ...rooms[0], rentable_space_id: id * 1000 + index + 1, property_id: id,
+      name: "Synthetic room " + (index + 1), space_key: "unit-" + (index + 1), archived_at: null,
+      listing_id: linked ? id * 1000 + 801 + index : null, advertisement_defaults: { ...defaults },
+      rental_state: { as_of_date: "2030-02-01", listing_status: linked ? "active" : null,
+        current_occupancy: linked ? occupied : null, future_occupancy: linked ? false : null,
+        publicly_advertised: vacant, confirmed_vacant: vacant, reconciliation_required: false, reconciliation_reasons: [],
+        active_vacancy: vacant ? { vacancy_id: id * 1000 + 701, status: "open", availability_date: "2030-01-01", expires_at: null } : null },
+    };
+  });
+  return [id, { property: { ...featured[0], property_id: id, name: "Synthetic property " + count, facility_ids: [1] },
+    rooms: groupRooms, registration: new Map() }];
+}));
+const groupWrites = [];
+let loseGroupRegistrationResponse = true;
+async function groupResponse(req, res, url, owner) {
+  if (!groupFixture) return false;
+  const { pathname, searchParams } = url;
+  const route = pathname.match(/^\/api\/v1\/users\/me\/properties\/(\d+)(?:\/(.+))?$/);
+  const propertyId = Number(route?.[1] ?? searchParams.get("property_id"));
+  const fixture = managedGroups.get(propertyId);
+  if (!fixture) return false;
+  if (owner !== landlordA) { json(res, {}, 404); return true; }
+  if (route && !route[2]) {
+    json(res, fixture.property, 200, { ETag: '"3"' });
+  } else if (route?.[2] === "cover-photo") {
+    json(res, {}, 404);
+  } else if (pathname === base + "/rentable-spaces") {
+    const records = fixture.rooms.map((room) => {
+      if (!searchParams.has("vacancy_preparation")) return room;
+      const eligible = room.listing_id !== null && room.rental_state.current_occupancy === false && !room.rental_state.active_vacancy;
+      return { ...room, vacancy_preparation: { rentable_space_id: room.rentable_space_id, listing_id: room.listing_id,
+        eligible, room_version: room.row_version, as_of_date: "2030-02-01", current_occupancy: room.rental_state.current_occupancy,
+        future_occupancy: room.rental_state.future_occupancy, earliest_availability_date: eligible ? "2030-02-01" : null,
+        reviewed_rental_state: eligible ? "verified-" + room.rentable_space_id : null,
+      } };
+    });
+    json(res, page(records, searchParams, "rentable_space_id"));
+  } else if (route?.[2] && ["rentable-spaces/bulk", "room-defaults", "listing-drafts/bulk", "vacancies/bulk"].includes(route[2])) {
+    const raw = await readRequest(req);
+    const payload = JSON.parse(raw);
+    const kind = route[2];
+    groupWrites.push({ kind, propertyId, raw, payload });
+    if (kind === "rentable-spaces/bulk") {
+      assert.equal(payload.confirmed, true);
+      const first = payload.rooms[0].client_request_id;
+      const replay = fixture.registration.has(first);
+      if (!replay) {
+        const added = payload.rooms.map((room, index) => ({
+          ...fixture.rooms[0], ...room, rentable_space_id: propertyId * 1000 + fixture.rooms.length + index + 1,
+          listing_id: null, rental_state: { ...fixture.rooms[0].rental_state, listing_status: null,
+            current_occupancy: null, future_occupancy: null, publicly_advertised: false, confirmed_vacant: false },
+        }));
+        fixture.rooms.push(...added);
+        fixture.registration.set(first, added);
+      }
+      if (loseGroupRegistrationResponse) {
+        loseGroupRegistrationResponse = false;
+        json(res, { detail: "Synthetic response lost after commit." }, 503);
+      } else {
+        json(res, { property_id: propertyId, requested_count: payload.rooms.length, created_count: replay ? 0 : payload.rooms.length,
+          replayed_count: replay ? payload.rooms.length : 0, rooms: fixture.registration.get(first) }, replay ? 200 : 201);
+      }
+    } else if (kind === "room-defaults") {
+      const result = payload.rooms.map((target) => {
+        const room = fixture.rooms.find((room) => room.rentable_space_id === target.rentable_space_id);
+        assert.equal(room.row_version, target.row_version);
+        room.advertisement_defaults = { ...room.advertisement_defaults, ...payload.defaults };
+        room.row_version++;
+        return room;
+      });
+      json(res, result);
+    } else {
+      const drafts = kind === "listing-drafts/bulk";
+      const mappings = payload.targets.map((target, index) => {
+        const room = fixture.rooms.find(({ rentable_space_id }) => rentable_space_id === target.rentable_space_id);
+        assert.equal(room.row_version, target.expected_room_version);
+        if (drafts) {
+          assert.equal(room.listing_id, null);
+          assert.equal(target.details.address, "Parkview");
+          assert.equal(target.details.title, "Single room in Parkview");
+          assert.ok(!raw.includes(fixture.property.private_address));
+          room.listing_id = 8000000 + room.rentable_space_id;
+          room.rental_state.listing_status = "draft";
+        } else {
+          assert.equal(target.expected_rental_state, "verified-" + room.rentable_space_id);
+          assert.equal(room.listing_id, target.listing_id);
+          assert.equal(room.rental_state.current_occupancy, false);
+          room.rental_state.active_vacancy = { vacancy_id: 6000000 + room.rentable_space_id, status: "upcoming",
+            availability_date: payload.defaults.availability_date, expires_at: null };
+        }
+        room.row_version++;
+        return { rentable_space_id: room.rentable_space_id, listing_id: room.listing_id,
+          initial_status: drafts ? "draft" : "upcoming", ...(drafts ? {} : { vacancy_id: room.rental_state.active_vacancy.vacancy_id }) };
+      });
+      json(res, { property_id: propertyId, client_request_id: payload.client_request_id, requested_count: mappings.length,
+        outcome: "created", created_count: mappings.length, replayed_count: 0, [drafts ? "drafts" : "vacancies"]: mappings }, 201);
+    }
+  } else return false;
+  return true;
+}
 const review = [{ ...rooms[0], rentable_space_id: 501, property_id: null, name: "Oak studio", membership_state: "provisional" }];
 function summary(propertyId, owner) {
   const portfolio = propertyId === null;
@@ -58,6 +186,7 @@ function summary(propertyId, owner) {
     provisional_spaces: portfolio && owner === landlordA ? 1 : 0,
     linked_spaces: Math.max(0, active - 1), unlinked_spaces: 1,
     spaces_with_open_vacancies: isArchived ? 0 : main ? 2 : portfolio ? (owner === landlordB ? 0 : 8) : 1,
+    spaces_without_recorded_rental_status: isArchived ? 0 : Math.max(0, active - 2),
     spaces_with_upcoming_vacancies: isArchived ? 0 : main ? 1 : portfolio && owner === landlordA ? 1 : 0,
     spaces_with_paused_vacancies: isArchived ? 0 : main ? 1 : portfolio && owner === landlordA ? 1 : 0,
     spaces_with_current_occupancies: isArchived ? 0 : main ? 4 : portfolio ? (owner === landlordB ? 1 : 10) : 1,
@@ -104,19 +233,130 @@ const server = createServer(async (req, res) => {
         });
       }
       if (pathname === "/api/v1/auth/login") return json(res, { access_token: landlordB, token_type: "bearer" });
-      if (pathname === "/api/v1/areas") return json(res, areas);
-      if (pathname === "/api/v1/amenities") return json(res, propertyFirst ? [{ amenity_id: 1, name: "Wi-Fi" }, { amenity_id: 2, name: "Parking" }] : []);
+      if (pathname === "/api/v1/areas") {
+        if (registeredLocalityOutage) {
+          registeredLocalityOutage = false;
+          return json(res, { detail: "Synthetic outage" }, 503);
+        }
+        return json(res, areas);
+      }
+      if (pathname === "/api/v1/amenities") return json(res, propertyFirst || groupFixture ? [{ amenity_id: 1, name: "Wi-Fi" }, { amenity_id: 2, name: "Parking" }] : []);
+      if (await groupResponse(req, res, url, owner)) return;
+      if (lifecycleFixture) {
+        if (pathname === base + "/notification-preferences") return json(res, {
+          settings: [], email_supported: false, frequency_supported: false, frequency: "immediate",
+          delivery_schedule: { timezone: "Africa/Johannesburg", saved_search_frequency: "immediate",
+            quiet_hours_enabled: false, quiet_hours_start: null, quiet_hours_end: null },
+        });
+        if (pathname === base + "/properties" && req.method === "GET") {
+          const matches = url.searchParams.get("archived") === String(lifecycleProperty.archived_at !== null);
+          return json(res, page(owner === landlordA && matches ? [lifecycleProperty] : [], url.searchParams, "property_id"));
+        }
+        if (pathname === base + "/inventory/summary") {
+          const active = Number(owner === landlordA && lifecycleProperty.archived_at === null);
+          return json(res, { ...summary(null, owner), active_properties: active, provisional_spaces: 0,
+            active_managed_spaces: Number(owner === landlordA && lifecycleRoom.archived_at === null) });
+        }
+        if (pathname === base + "/listings") return json(res, owner === landlordA ? [lifecycleListing] : []);
+        if (pathname === "/api/v1/listings/201/withdraw" && req.method === "POST" && owner === landlordA) {
+          lifecycleListing.status = "closed";
+          return json(res, lifecycleListing);
+        }
+        const transition = pathname.match(/^\/api\/v1\/users\/me\/(properties\/11|rentable-spaces\/101)\/(archive|restore)$/);
+        if (transition) {
+          if (owner !== landlordA) return json(res, {}, 404);
+          if (!lifecycleEnabled) return json(res, { detail: "Inventory lifecycle changes are unavailable." }, 503);
+          const isProperty = transition[1] === "properties/11";
+          const resource = isProperty ? lifecycleProperty : lifecycleRoom;
+          const archive = transition[2] === "archive";
+          assert.equal(req.method, "POST");
+          assert.deepEqual(JSON.parse(await readRequest(req)), { confirmed: true });
+          assert.equal(req.headers["if-match"], '"' + resource.row_version + '"');
+          if (archive && isProperty && lifecycleRoom.archived_at === null) {
+            return lifecycleConflict(res, "active_child_spaces", "Archive all child spaces explicitly before archiving the property.");
+          }
+          if (archive && !isProperty && lifecycleListing.status === "active") {
+            return lifecycleConflict(res, "active_listing", "Close or withdraw the active listing before archiving.");
+          }
+          resource.archived_at = archive ? stamp : null;
+          resource.row_version++;
+          return json(res, resource, 200, { ETag: '"' + resource.row_version + '"' });
+        }
+        if (pathname === base + "/properties/11" || pathname === base + "/rentable-spaces/101") {
+          if (owner !== landlordA) return json(res, {}, 404);
+          const resource = pathname.endsWith("11") ? lifecycleProperty : lifecycleRoom;
+          return json(res, resource, 200, { ETag: '"' + resource.row_version + '"' });
+        }
+        if (pathname === base + "/properties/11/summary") {
+          return json(res, { ...summary(11, owner), active_managed_spaces: Number(lifecycleRoom.archived_at === null),
+            spaces_with_open_vacancies: 0, spaces_with_upcoming_vacancies: 0, spaces_with_current_occupancies: 0 });
+        }
+        if (pathname === base + "/rentable-spaces" && url.searchParams.get("property_id") === "11") {
+          const matches = url.searchParams.get("archived") === String(lifecycleRoom.archived_at !== null);
+          const owned = owner === landlordA && matches;
+          return json(res, page(owned ? [lifecycleRoom] : [], url.searchParams, "rentable_space_id"));
+        }
+      }
+      if (propertyFirst && pathname === "/api/v1/listings" && req.method === "POST" && owner === landlordA) {
+        const payload = JSON.parse(await readRequest(req));
+        singleAdvertisementRequests.push(payload);
+        return json(res, { ...payload, listing_id: 933, status: "draft", photos: [] }, 201);
+      }
       if (pathname === "/api/v1/listings") return json(res, []);
       const propertyRoute = pathname.match(/^\/api\/v1\/users\/me\/properties\/(\d+)(\/summary)?$/);
       const inventoryRoute = /\/(inventory\/summary|properties|rentable-spaces)$/.test(pathname) || propertyRoute;
       if (inventoryRoute && ![landlordA, landlordB].includes(owner)) return json(res, {}, owner === tenant ? 403 : 401);
+      if (propertyFirst && pathname === base + "/properties/41/cover-photo") {
+        if (owner !== landlordA) { res.writeHead(404); return res.end(); }
+        if (req.method === "PUT") {
+          assert.match(await readRequest(req), /name="photo"; filename="property-cover.jpg"/);
+          coverSaved = true;
+          res.writeHead(204);
+          return res.end();
+        }
+        res.writeHead(coverSaved ? 200 : 404, { "Content-Type": "image/png" });
+        return res.end(coverSaved ? coverFixture : undefined);
+      }
+      if (propertyFirst && pathname === base + "/properties/41/room-defaults") {
+        assert.equal(owner, landlordA);
+        assert.equal(req.method, "PATCH");
+        const payload = JSON.parse(await readRequest(req));
+        updatedRoomDefaults.push(payload);
+        const changed = payload.rooms.map(({ rentable_space_id, row_version }) => {
+          const room = savedRooms.find(({ record }) => record.rentable_space_id === rentable_space_id).record;
+          assert.equal(room.row_version, row_version);
+          room.advertisement_defaults = { ...room.advertisement_defaults, ...payload.defaults };
+          room.row_version++;
+          return room;
+        });
+        return json(res, changed);
+      }
       if (pathname === base + "/inventory/summary") return json(res, summary(null, owner));
       if (pathname === base + "/properties") {
         if (propertyFirst && req.method === "POST" && owner === landlordA) {
           const raw = await readRequest(req);
           propertyRequests.push(raw);
           const data = JSON.parse(raw);
-          assert.deepEqual(Object.keys(data).sort(), ["area_id", "client_request_id", "name", "private_address"]);
+          if (legacyPropertySave) {
+            if (propertyRequests.length === 1) {
+              assert.deepEqual(data.facility_ids, [1]);
+              assert.equal(createdProperty, undefined);
+              return json(res, { detail: {
+                code: "property_registration_schema_outdated",
+                message: "The property was not saved. Saved map details and facilities require a database update.",
+              } }, 503);
+            }
+            assert.deepEqual(Object.keys(data).sort(), ["area_id", "client_request_id", "name", "private_address"]);
+            assert.notEqual(data.client_request_id, JSON.parse(propertyRequests[0]).client_request_id);
+            assert.equal(data.private_address, JSON.parse(propertyRequests[0]).private_address);
+            createdProperty = { ...featured[0], ...data, property_id: 41, row_version: 1 };
+            return json(res, createdProperty, 201, { ETag: '"1"' });
+          }
+          assert.deepEqual(Object.keys(data).sort(), ["area_id", "client_request_id", "facility_ids", "location", "name", "private_address"]);
+          assert.deepEqual(data.facility_ids, [1]);
+          assert.deepEqual(data.location, googleFixture
+            ? { source: "google_street_selection", google_place_id: "synthetic-private-place" }
+            : { source: "manual" });
           if (!createdProperty) {
             createdProperty = { ...featured[0], ...data, property_id: 41, row_version: 1 };
             delete createdProperty.client_request_id;
@@ -129,8 +369,14 @@ const server = createServer(async (req, res) => {
 
 
 
-        const properties = owner === landlordB ? (archivedOnly ? [] : secondary) : archivedOnly ? archived : featured;
-        return json(res, page(properties, url.searchParams, "property_id"));
+        const properties = owner === landlordB ? (archivedOnly ? [] : secondary) : archivedOnly ? archived : [...featured, ...(createdProperty ? [createdProperty] : [])];
+        const search = url.searchParams.get("query")?.trim().toLowerCase();
+        const matching = search ? properties.filter(({ name, area_id }) => [name, areas.find((area) => area.area_id === area_id)?.name]
+          .some((value) => value?.toLowerCase().includes(search))) : properties;
+        const includeCounts = url.searchParams.has("space_counts");
+        return json(res, page(matching.map((property) => includeCounts ? {
+          ...property, space_counts: summary(property.property_id, owner),
+        } : property), url.searchParams, "property_id"));
       }
       if (propertyRoute) {
         const id = Number(propertyRoute[1]);
@@ -139,6 +385,7 @@ const server = createServer(async (req, res) => {
         if (propertyFirst && propertyRoute[2] && id === 41) {
           const active = savedRooms.length;
           return json(res, { ...summary(id, owner), active_managed_spaces: active, total_spaces: active,
+            spaces_without_recorded_rental_status: active,
             linked_spaces: Number(!!draftReceipt), unlinked_spaces: active - Number(!!draftReceipt),
             spaces_with_open_vacancies: 0, spaces_with_current_occupancies: 0 });
         }
@@ -175,6 +422,7 @@ const server = createServer(async (req, res) => {
           const record = {
             ...rooms[0], property_id: propertyId, rentable_space_id: 70 + savedRooms.length, name: room.name, space_key: room.space_key,
             archived_at: null, listing_id: null,
+            advertisement_defaults: room.advertisement_defaults ?? null,
             rental_state: { as_of_date: stamp.slice(0, 10), listing_status: null, active_vacancy: null,
               current_occupancy: false, future_occupancy: false, reconciliation_required: false, reconciliation_reasons: [] },
           };
@@ -205,6 +453,7 @@ const server = createServer(async (req, res) => {
         assert.equal(selected.details.deposit_amount, "900");
         assert.equal(selected.details.address, "Parkview");
         assert.equal(selected.details.area_id, 1);
+        assert.equal(selected.details.google_place_id, googleFixture ? "synthetic-private-place" : undefined);
         assert.deepEqual(selected.details.amenities.sort(), ["Parking", "Wi-Fi"]);
         assert.ok(!raw.includes(createdProperty.private_address));
         if (!draftReceipt) {
@@ -226,7 +475,10 @@ const server = createServer(async (req, res) => {
         const requestedProperty = url.searchParams.get("property_id");
         const saved = savedRooms.map(({ record }) => record);
         const values = url.searchParams.has("provisional") ? review : requestedProperty === "11" ? [...rooms, ...saved] : requestedProperty === "41" ? saved : [];
-        return json(res, page(values, url.searchParams, "rentable_space_id"));
+        const activeValues = url.searchParams.get("management_status") === "true"
+          ? values.filter((room) => !room.archived_at)
+          : values;
+        return json(res, page(activeValues, url.searchParams, "rentable_space_id"));
       }
       return json(res, []);
     }
@@ -363,7 +615,7 @@ async function run() {
   async function navigate(path) {
     const navigation = await send("Page.navigate", { url: url + path });
     if (navigation.errorText) throw Error("Local browser navigation " + path + ": " + navigation.errorText);
-    await until("location.pathname === " + JSON.stringify(path.split("?")[0]), path);
+    await until("location.pathname === " + JSON.stringify(path.split(/[?#]/)[0]), path);
   }
 
   async function viewport(width, height, mobile = false) {
@@ -400,9 +652,204 @@ async function run() {
   const submit = () => click(form + ' button[type="submit"]', "Register");
   const confirm = () => evaluate(selector(form + " input[type=checkbox]") + ".click()");
   const countRows = (count) => until("document.querySelectorAll(" + JSON.stringify(rows) + ").length === " + count, count + " room rows");
+  async function openAdvanced() {
+    await until("Boolean(document.querySelector('.inventory-advanced-rooms'))", "Advanced management");
+    if (!(await evaluate("document.querySelector('.inventory-advanced-rooms').open"))) {
+      await click(".inventory-advanced-rooms > summary", "Advanced management");
+    }
+  }
   async function batchName(name) {
     await click(bulk + " button", "Add a room manually");
     await edit(rows + ":last-child input[id^='bulk-name-']", name);
+  }
+  if (groupFixture) {
+    const groupForm = ".group-operation";
+    async function fillGroup(selector, next) {
+      await until("Boolean(" + selectorExpression(selector) + ")", selector);
+      await evaluate(`((node) => {
+        const kind = node instanceof HTMLSelectElement ? HTMLSelectElement : node instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+        Object.getOwnPropertyDescriptor(kind.prototype, "value").set.call(node, ${JSON.stringify(next)});
+        node.dispatchEvent(new Event(kind === HTMLSelectElement ? "change" : "input", {bubbles:true}));
+      })(${selectorExpression(selector)})`);
+    }
+    const selectorExpression = (value) => "document.querySelector(" + JSON.stringify(value) + ")";
+    async function total(expected) {
+      await until("document.querySelector('.group-property-counts dd')?.textContent === " + JSON.stringify(String(expected)), "registered rooms: " + expected);
+    }
+    async function reviewGroup() {
+      await click(groupForm + " button", "Review changes");
+      await until("Boolean(document.querySelector('.group-operation h4'))", "group confirmation");
+      await evaluate("document.querySelector('.group-operation input[type=checkbox]').click()");
+      await click(groupForm + " button", "Confirm changes");
+    }
+    await viewport(1440, 1000);
+    await navigate("/login");
+    await until("Boolean(document.querySelector('#auth-heading'))", "sign-in page");
+    await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-a')");
+    for (const count of [5, 20, 50, 100]) {
+      await navigate("/landlord/properties/" + (1000 + count));
+      await total(count);
+      assert.equal(await evaluate("document.querySelectorAll('.accommodation-group').length"), 1);
+      assert.equal(await evaluate("document.querySelectorAll('.inventory-room-card').length"), 0);
+      assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.group-property-counts dd'), node => node.textContent)"),
+        [String(count), "1", "1", "1", "0", String(count - 2)]);
+      await viewport(390, 880, true);
+      assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+      await viewport(1440, 1000);
+    }
+
+    await click(".accommodation-group button", "Edit group");
+    await fillGroup("#property-group-monthly_rent", "3475");
+    await reviewGroup();
+    await has("Group defaults saved.");
+    await total(100);
+    const editRequest = groupWrites.find(({ kind }) => kind === "room-defaults");
+    assert.equal(editRequest.payload.rooms.length, 100);
+    assert.deepEqual(editRequest.payload.defaults, { monthly_rent: "3475" });
+    assert.equal(managedGroups.get(1100).rooms[0].rental_state.current_occupancy, true);
+    assert.equal(managedGroups.get(1100).rooms[0].listing_id, 1100801);
+
+    await navigate("/landlord/properties/1005");
+    await total(5);
+    await click(".property-toolbar > button", "Add rooms");
+    const groupKey = await evaluate("document.querySelector('.group-operation select').options[1].value");
+    await fillGroup(".group-operation select", groupKey);
+    assert.equal(await evaluate("document.querySelector('#property-group-room_type')"), null);
+    await fillGroup(groupForm + " input[type=number]", "2");
+    await reviewGroup();
+    await has("The outcome could not be confirmed");
+    await click(groupForm + " button", "Retry same request");
+    await has("Rooms registered.");
+    await total(7);
+    const [first, replay] = groupWrites.filter(({ kind }) => kind === "rentable-spaces/bulk");
+    assert.equal(first.raw, replay.raw);
+    assert.equal(first.payload.rooms.length, 2);
+    assert.equal(first.payload.rooms[0].advertisement_defaults.monthly_rent, "3200.00");
+
+    await click(".property-toolbar > button", "Add rooms");
+    await fillGroup(groupForm + " input[type=number]", "1");
+    await fillGroup("#property-group-room_type", "shared_room");
+    await fillGroup("#property-group-monthly_rent", "2300");
+    await fillGroup("#property-group-deposit_amount", "0");
+    await fillGroup("#property-group-description", "Room with shared facilities");
+    await reviewGroup();
+    await has("Rooms registered.");
+    await total(8);
+    assert.equal(await evaluate("document.querySelectorAll('.accommodation-group').length"), 2);
+
+    await click(".accommodation-group:first-child button", "Prepare advertisements");
+    await fillGroup(groupForm + " input[type=number]", "1");
+    await fillGroup(groupForm + " input[type=date]", "2030-02-04");
+    await fillGroup(groupForm + " input[inputmode=decimal]", "3250");
+    await reviewGroup();
+    await has("Advertisement drafts prepared.");
+    await total(8);
+    assert.equal(groupWrites.find(({ kind }) => kind === "listing-drafts/bulk").payload.targets.length, 1);
+    assert.equal(await evaluate("document.querySelectorAll('.inventory-room-card').length"), 0);
+
+    await viewport(390, 880, true);
+    await click(".accommodation-group:first-child button", "Update availability");
+    await has("Confirmed vacant now: 1");
+    await fillGroup(groupForm + " input[type=number]", "2");
+    await fillGroup(groupForm + " input[type=date]", "2030-02-04");
+    await click(groupForm + " button", "Review changes");
+    await has("Only 1 room meets the recorded tenancy");
+    assert.equal(groupWrites.filter(({ kind }) => kind === "vacancies/bulk").length, 0);
+    await fillGroup(groupForm + " input[type=number]", "1");
+    await reviewGroup();
+    await has("Upcoming vacancies prepared.");
+    await total(8);
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.group-property-counts dd'), node => node.textContent)"),
+      ["8", "1", "1", "1", "1", "6"]);
+    assert.equal(await evaluate("document.querySelectorAll('.inventory-room-card').length"), 0);
+    assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+    await openAdvanced();
+    await has("Synthetic room 1");
+    assert.deepEqual(exceptions, []);
+    console.log("Group workspace: 5, 20, 50 and 100 rooms, atomic 100-room edit, quantity registration and exact retry, private advertisement draft, eligibility-aware upcoming opening and mobile layout.");
+    return;
+  }
+  if (lifecycleFixture) {
+    await viewport(390, 880, true);
+    await navigate("/login");
+    await until("Boolean(document.querySelector('#auth-heading'))", "sign-in page");
+    await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-a')");
+    await navigate("/landlord/properties");
+    await has("Willow House");
+    await evaluate("window.confirm = (message) => { window.lastConfirmation = message; return false; }");
+    await click(".inventory-property-card button", "Archive property");
+    assert.equal(calls.filter(({ method }) => method === "POST").length, 0);
+    await evaluate("window.confirm = (message) => { window.lastConfirmation = message; return true; }");
+    await click("button", "Archive property");
+    await has("Archiving and restoring inventory are currently unavailable.");
+    lifecycleEnabled = true;
+    await click("button", "Archive property");
+    await has("Archive all child spaces explicitly before archiving the property.");
+    await click(".inventory-property-card a", "Manage property");
+    await openAdvanced();
+    await has("Garden room");
+    await click("summary", "More room actions");
+    await click("button", "Archive room");
+    await has("Close or withdraw the active listing before archiving.");
+
+    await click(".inventory-room-card a", "Review listing status");
+    await has("Close advertisement");
+    await evaluate("window.confirm = (message) => { window.lastConfirmation = message; return true; }");
+    await click("button", "Close advertisement");
+    await has("Advertisement closed. The room is still in your property inventory.");
+    assert.equal(lifecycleListing.status, "closed");
+    assert.equal(lifecycleRoom.archived_at, null);
+
+    await navigate("/landlord/properties/11");
+    await openAdvanced();
+    await has("Garden room");
+    await evaluate("window.confirm = () => true");
+    await click("summary", "More room actions");
+    await click("button", "Archive room");
+    await has("Garden room was archived.");
+    await has("No active rooms at this property");
+    await until("document.querySelector('.inventory-metrics dd')?.textContent === '0'", "updated active room count");
+    await click("button", "Archived rooms");
+    await has("Archived room");
+    await until("Boolean(document.querySelector('.inventory-back'))", "back to property portfolio");
+    await evaluate("document.querySelector('.inventory-back').click()");
+    await has("Willow House");
+    await click(".inventory-property-card button", "Archive property");
+    await has("Willow House was archived.");
+    await has("No active properties yet");
+    await until("document.querySelector('.inventory-metrics dd')?.textContent === '0'", "portfolio counts refreshed");
+    await click(".inventory-portfolio-toolbar button", "Archived");
+    await click(".inventory-property-card button", "Restore property");
+    await has("Willow House was restored.");
+    await has("No archived properties");
+    await until("document.querySelector('.inventory-metrics dd')?.textContent === '1'", "restored property counted");
+    await click(".inventory-portfolio-toolbar button", "Active");
+    await click(".inventory-property-card a", "Manage property");
+    await openAdvanced();
+    await click("button", "Archived rooms");
+    await click("summary", "More room actions");
+    await click("button", "Restore room");
+    await has("Garden room was restored.");
+    await click("button", "Active rooms");
+    await until("Boolean(document.querySelector('.inventory-room-card'))", "restored room is in active inventory");
+    assert.equal(lifecycleRoom.archived_at, null);
+    assert.equal(lifecycleListing.status, "closed");
+    assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+    await navigate("/landlord/properties");
+    for (const width of [320, 390, 768, 1440]) {
+      await viewport(width, 880, width < 768);
+      assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "Portfolio fits at " + width);
+    }
+    await navigate("/landlord#account");
+    await has("Profile details");
+    await has("WhatsApp relay settings");
+    for (const width of [320, 390, 768, 1440]) {
+      await viewport(width, 880, width < 768);
+      assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "Account profile fits at " + width);
+    }
+    assert.deepEqual(exceptions, []);
+    console.log("Portfolio and room archive/restore, blocked changes, close advertisement, and responsive profile checks passed.");
+    return;
   }
   if (propertyFirst) {
     const privateAddress = "27 Synthetic Lane, Parkview, Johannesburg, 2193";
@@ -434,8 +881,16 @@ async function run() {
       assert.equal(await evaluate("document.querySelectorAll('fixture-address-picker').length"), 1);
       await evaluate(`(() => {
         const prediction = new Event("gmp-select");
+        prediction.placePrediction = { toPlace: () => ({ id: "not-a-street", types: ["locality"], formattedAddress: "Parkview",
+          location: { toJSON: () => ({ lat: -26.16, lng: 28.04 }) }, fetchFields: async () => {} }) };
+        document.querySelector("fixture-address-picker").dispatchEvent(prediction);
+      })()`);
+      await has("Select a street address or enter the property address manually.");
+      const streetSelection = `(() => {
+        const prediction = new Event("gmp-select");
         prediction.placePrediction = { toPlace: () => ({
           id: "synthetic-private-place",
+          types: ["street_address"],
           formattedAddress: ${JSON.stringify(privateAddress)},
           location: { toJSON: () => ({ lat: -26.16, lng: 28.04 }) },
           addressComponents: [
@@ -446,12 +901,21 @@ async function run() {
           fetchFields: async ({ fields }) => { window.fixtureFields = fields; },
         }) };
         document.querySelector("fixture-address-picker").dispatchEvent(prediction);
-      })()`);
+      })()`;
+      await evaluate(streetSelection);
       await has("Synthetic map preview");
       await has("Public locality: Parkview");
       await until("window.fixturePrivatePin?.lat === -26.16", "private preview pin");
       assert.ok((await evaluate("window.fixtureFields")).includes("addressComponents"));
       assert.equal(await evaluate("document.querySelector('input[autocomplete=street-address]')"), null);
+      assert.equal(await evaluate("document.querySelector('.inventory-registration-form button[type=submit]').disabled"), true);
+      await click("button", "Enter address manually");
+      assert.equal(await valueOf("input[autocomplete=street-address]"), "");
+      await click("button", "Use map search");
+      await until("Boolean(document.querySelector('fixture-address-picker'))", "picker reopened");
+      await evaluate(streetSelection);
+      await has("Public locality: Parkview");
+      await evaluate("document.querySelector('.property-address input[type=checkbox]').click()");
     } else {
       await click("button", "Enter address manually");
       await edit("input[autocomplete=street-address]", privateAddress);
@@ -459,6 +923,9 @@ async function run() {
       await click(".workspace-area-options button", "Parkview");
       await has("Public locality: Parkview");
     }
+    await click(".property-address summary", "Property facilities (optional)");
+    await until("Array.from(document.querySelectorAll('.property-address label')).some(node => node.textContent.trim() === 'Wi-Fi')", "property facility catalogue loaded");
+    await evaluate("Array.from(document.querySelectorAll('.property-address label')).find(node => node.textContent.trim() === 'Wi-Fi').querySelector('input').click()");
     const contrast = await evaluate(`(() => {
       const style = getComputedStyle(document.querySelector(".inventory-registration-form button[type=submit]"));
       const luminance = (color) => color.match(/\\d+/g).slice(0, 3).map((number, index) => {
@@ -475,18 +942,38 @@ async function run() {
     await viewport(390, 880, true);
     await screenshot(googleFixture ? "mobile-property-map-fixture" : "mobile-property-registration");
     await click(".inventory-registration-form button[type=submit]", "Save property");
+    if (legacyPropertySave) {
+      await has("The property was not saved.");
+      assert.equal(propertyRequests.length, 1);
+      assert.equal(createdProperty, undefined);
+      await click("button", "Save basic property");
+      await has("Property registered");
+      assert.equal(propertyRequests.length, 2);
+      assert.equal(createdProperty.private_address, privateAddress);
+      assert.deepEqual(exceptions, []);
+      console.log("Legacy schema: the original save preserved its optional details until the owner explicitly chose a basic save.");
+      return;
+    }
     await has("We could not confirm whether the property was saved");
     await click("button", "Retry same property");
     await has("Property registered");
     assert.equal(propertyRequests.length, 2);
     assert.equal(JSON.parse(propertyRequests[0]).private_address, privateAddress);
     assert.equal(JSON.parse(propertyRequests[0]).area_id, 1);
+    await until("Boolean(document.querySelector('.property-cover input[type=file]:not([disabled])'))", "cover photo control after registering");
+    await evaluate(`(() => {
+      const input = document.querySelector('.property-cover input[type=file]');
+      const bytes = Uint8Array.from(atob(${JSON.stringify(coverFixture.toString('base64'))}), (value) => value.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], 'cover.png', { type: 'image/png' }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await has("Cover photo saved.");
+    await until("document.querySelector('.property-cover img')?.naturalWidth > 0", "private cover photo preview");
     await click(".inventory-registration a", "Add rooms");
     await has("Generate numbered rooms");
-    await click("summary", "Shared property facilities");
-    await has("Wi-Fi");
-    await evaluate("Array.from(document.querySelectorAll('.bulk-generator .draft-checkbox')).find(node => node.textContent.trim()==='Wi-Fi').querySelector('input').click()");
-    await click("summary", "Room group advertisement defaults");
+    await has("Shared room details (optional)");
     await fill("#bulk-group-room_type", "shared_room");
     await fill("#bulk-group-description", "A sharing room rented as one unit.");
     await fill("#bulk-group-monthly_rent", "5200");
@@ -526,19 +1013,37 @@ async function run() {
     await has("Retry same batch");
     mode = "create";
     await click("button", "Retry same batch");
-    await has("Rooms registered at Sunrise Accommodation");
+    await has("8 rooms already saved at Sunrise Accommodation");
+    assert.equal(await evaluate("document.querySelectorAll('.landlord-inventory h1').length"), 1);
+    await has("No duplicates were added.");
+    await responsive("room registration confirmation");
+    const actionLayout = `(() => {
+      const property = document.querySelector('.bulk-receipt-actions a').getBoundingClientRect();
+      const ads = document.querySelector('.bulk-receipt-actions .secondary-button').getBoundingClientRect();
+      const disclosure = document.querySelector('.bulk-receipt-rooms summary').getBoundingClientRect();
+      return { propertyTop: property.top, adTop: ads.top, adBottom: ads.bottom, disclosureTop: disclosure.top };
+    })()`;
+    const desktopActions = await evaluate(actionLayout);
+    assert.ok(Math.abs(desktopActions.propertyTop - desktopActions.adTop) <= 4);
+    await screenshot("desktop-room-registration-confirmation");
+    await viewport(390, 880, true);
+    const mobileActions = await evaluate(actionLayout);
+    assert.ok(mobileActions.propertyTop < mobileActions.adTop && mobileActions.adBottom < mobileActions.disclosureTop);
+    await screenshot("mobile-room-registration-confirmation");
+    await viewport(1440, 1120);
     assert.equal(batches.length, 2);
     assert.equal(new Set(batches.map(({ raw }) => raw)).size, 1);
     assert.equal(savedRooms.length, 8);
     assert.equal(new Set(savedRooms.map(({ record }) => record.space_key)).size, 8);
     assert.equal(savedRooms.filter(({ record }) => record.listing_id !== null).length, 0);
-    await click("button", "Prepare selected advertisements");
+    await click("button", "Choose rooms to advertise");
     await has("Only selected rooms can receive drafts here");
     await evaluate("Array.from(document.querySelectorAll('.draft-room-list label')).find(label => label.textContent.trim()==='Single Room 02').querySelector('input').click()");
     await until("Array.from(document.querySelectorAll('button')).some(node => node.textContent.trim()==='Review selected rooms' && !node.disabled)", "draft options loaded");
     await click("button", "Review selected rooms");
-    await has("The suggested public location is Parkview");
-    assert.ok(!(await evaluate("document.body.innerText")).includes(privateAddress));
+    await has("Public locality: Parkview");
+    await has("Private property address: " + privateAddress);
+    assert.equal(await evaluate("document.querySelector('.draft-editor input[id$=-address]')"), null);
     await fill(".draft-editor input[type=date]", "2026-12-20");
     await click("button", "Review advertisement drafts");
     await has("Each room gets its own advertisement");
@@ -555,12 +1060,86 @@ async function run() {
     assert.equal(savedRooms.filter(({ record }) => record.listing_id !== null).length, 1);
     assert.equal(savedRooms.filter(({ record }) => record.rental_state.active_vacancy !== null).length, 0);
     await click("a.inventory-link", "Back to property");
+    await openAdvanced();
     await has("Active rooms");
-    await until("Array.from(document.querySelectorAll('dt')).some(node => node.textContent.trim()==='Active rooms' && node.nextElementSibling?.textContent.trim()==='8')", "managed capacity stays eight");
+    await until("Array.from(document.querySelectorAll('dt')).some(node => node.textContent.trim()==='Registered rooms' && node.nextElementSibling?.textContent.trim()==='8')", "managed capacity stays eight");
     await has("Single Room 02");
+    await until("document.querySelector('.property-cover img')?.naturalWidth > 0", "saved property photo on the property page");
+    await evaluate("Array.from(document.querySelectorAll('.property-room-select')).filter(node => /Sharing Room 0[12]/.test(node.textContent)).forEach(node => node.querySelector('input').click())");
+    await click("button", "Edit details for 2 selected rooms");
+    await fill("#selected-room-monthly_rent", "5300");
+    await evaluate("Array.from(document.querySelectorAll('.property-room-defaults label')).find(node => node.textContent.includes('Apply these changes')).querySelector('input').click()");
+    await click("button", "Save room details");
+    await has("Room details saved.");
+    assert.deepEqual(updatedRoomDefaults.map(({ defaults }) => defaults), [{ monthly_rent: '5300' }]);
+    assert.equal(savedRooms.find(({ record }) => record.space_key === 'sh-03').record.advertisement_defaults.monthly_rent, '5200');
     await screenshot("mobile-private-inventory");
     assert.ok(!calls.some(({ method, pathname }) => method !== "GET" && /vacancies|occupancies|notifications|moderation/.test(pathname)));
-    assert.ok(!calls.some(({ method, pathname }) => method === "GET" && /\/rentable-spaces\/\d+$/.test(pathname)));
+    const handoffRoomReads = calls.filter(({ method, pathname }) => method === "GET" && /\/rentable-spaces\/\d+$/.test(pathname)).length;
+    assert.equal(handoffRoomReads, 0);
+    await click(".property-add-rooms summary", "Manual room registration");
+    await click(".property-add-rooms a", "Copy details from an existing room");
+    await has("Copy details from");
+    const source = savedRooms.find(({ record }) => record.space_key === 'sh-01').record;
+    await fill(".property-defaults-source select", String(source.rentable_space_id));
+    await click("button", "Use saved details");
+    assert.equal(await valueOf("#bulk-group-monthly_rent"), "5300");
+    assert.equal(await valueOf("#bulk-group-description"), "A sharing room rented as one unit.");
+    await click(".workspace-account summary", "Alex Demo");
+    await click(".workspace-account button", "Sign out");
+    await until("sessionStorage.getItem('room-rental-access-token') === null", "previous owner session is closed");
+    await navigate("/login");
+    await until("Boolean(document.querySelector('#auth-heading'))", "return from sign-in");
+    await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-a')");
+    registeredLocalityOutage = true;
+    const nextRoom = savedRooms.find(({ record }) => record.space_key === "sg-03").record;
+    await navigate("/landlord/rooms/new/" + nextRoom.rentable_space_id);
+    await has("The registered locality is temporarily unavailable");
+    const editor = "#listing-form form";
+    await until("document.querySelector('#listing-form textarea')?.value === 'A whole single room near the park.'", "durable description prefills the later draft");
+    assert.equal(await valueOf(editor + " input[type=number][min='0.01']"), "3400");
+    await until("Array.from(document.querySelectorAll('.landlord-amenities label')).filter(node => /Wi-Fi|Parking/.test(node.textContent)).every(node => node.querySelector('input').checked) && document.querySelectorAll('.landlord-amenities input:checked').length === 2", "property and room amenities are prefilled");
+    await fill(editor + " textarea", "New description during locality outage");
+    assert.equal(await evaluate("document.querySelector('#listing-form button[type=submit]').disabled"), true);
+    assert.equal(await evaluate("document.querySelector('#listing-form input[autocomplete=street-address]')"), null);
+    await click("button", "Retry locality");
+    await has("Public locality: Parkview");
+    assert.equal(await valueOf(editor + " textarea"), "New description during locality outage");
+    assert.equal(await valueOf(editor + " input[type=number][min='0.01']"), "3400");
+    await has("Private property address: " + privateAddress);
+    await has(googleFixture ? "Renters see an approximate map location." : "This property has no saved map location.");
+    assert.equal(await valueOf(editor + " input[maxlength='150']"), nextRoom.name);
+    assert.equal(await evaluate("document.querySelector('#listing-form input[autocomplete=street-address], #listing-form input[list], #listing-form fixture-address-picker')"), null);
+    await screenshot("mobile-returning-room-defaults");
+    await fill(editor + " input[type=date]", "2027-02-01");
+    await evaluate("document.querySelector('.advertisement-suggestion-confirmation input').click()");
+    await click("button", "Save draft");
+    await until("location.hash.includes('933')", "saved room draft opens advertisements");
+    assert.equal(singleAdvertisementRequests.length, 1);
+    assert.equal(singleAdvertisementRequests[0].area_id, 1);
+    assert.equal(singleAdvertisementRequests[0].address, "Parkview");
+    assert.equal(singleAdvertisementRequests[0].google_place_id, googleFixture ? "synthetic-private-place" : null);
+    assert.equal(singleAdvertisementRequests[0].latitude, null);
+    assert.equal(singleAdvertisementRequests[0].longitude, null);
+    assert.equal(nextRoom.advertisement_defaults.description, "A whole single room near the park.");
+    assert.ok(!JSON.stringify(singleAdvertisementRequests[0]).includes(privateAddress));
+    assert.equal(draftRequests.length, 2);
+    await navigate("/landlord/rooms");
+    await has("No advertisements yet.");
+    await click("a.landlord-add-listing", "Prepare advertisement");
+    await has("Choose a room to advertise");
+    await fill(".advertisement-source-label select", "41");
+    await click(".advertisement-target-list a", "Single Room 03");
+    await has("Advertisement for Single Room 03");
+    const approvedArea = createdProperty.area_id;
+    createdProperty.area_id = null;
+    await navigate("/landlord/properties/41");
+    await navigate("/landlord/rooms/new/" + nextRoom.rentable_space_id);
+    await has("Set an approved public locality on the property to reuse it for every room.");
+    assert.equal(await evaluate("document.querySelector('#listing-form button[type=submit]').disabled"), true);
+    assert.equal(await evaluate("document.querySelector('#listing-form input[list], #listing-form input[autocomplete=street-address]')"), null);
+    assert.equal(await evaluate("document.querySelector('#listing-form .inherited-advertisement-location a').pathname"), "/landlord/properties/41/edit");
+    createdProperty.area_id = approvedArea;
     await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-b')");
     await navigate("/landlord/properties/41/rooms/bulk");
     await has("This inventory could not be found or is unavailable to your account");
@@ -568,7 +1147,7 @@ async function run() {
     assert.deepEqual(exceptions, []);
     console.log(JSON.stringify({ location: googleFixture ? "synthetic Google selection" : "manual fallback", widths: [320, 390, 430, 768, 1440],
       requests: Object.fromEntries([...new Set(calls.map(({ method, pathname }) => method + " " + pathname))].map((key) => [key, calls.filter(({ method, pathname }) => method + " " + pathname === key).length])),
-      registered: savedRooms.length, prepared: 1, individualRoomReads: 0, savePropertyContrast: Number(contrast.toFixed(2)) }, null, 2));
+      registered: savedRooms.length, prepared: 1, individualRoomReadsInRegistrationHandoff: handoffRoomReads, savePropertyContrast: Number(contrast.toFixed(2)) }, null, 2));
     return;
   }
 
@@ -578,11 +1157,15 @@ async function run() {
   await evaluate("sessionStorage.setItem('room-rental-access-token', 'fixture-a')");
   await navigate("/landlord/properties/11");
   await has("Willow House");
-  await click(".inventory-management a", "Add Room");
+  await openAdvanced();
+  await click(".property-add-rooms summary", "Manual room registration");
+  await click(".inventory-management a", "One room");
   await has("Room name or number");
   await until("location.pathname.endsWith('/rooms/new')", "legacy new room route");
   await navigate("/landlord/properties/11");
-  await click(".inventory-management a", "Add Multiple Rooms");
+  await openAdvanced();
+  await click(".property-add-rooms summary", "Manual room registration");
+  await click(".inventory-management a", "Several similar rooms");
   await until("location.pathname.endsWith('/rooms/bulk')", "bulk entry point");
   await has("Generate numbered rooms");
   await edit(form + " label:nth-of-type(3) input", "8");
@@ -650,23 +1233,47 @@ async function run() {
   await evaluate(selector(form + ' button[type="submit"]') + ".click(); " + selector(form + ' button[type="submit"]') + ".click()");
   await has("Registering rooms together");
   assert.equal(await evaluate(selector(rowField(1, "reference")) + ".matches(':disabled')"), true);
-  await has("Rooms registered at Willow House");
+  await has("30 rooms added to Willow House");
+  await has("Your rooms are saved privately.");
   assert.equal(batches.length, 2);
   assert.equal(batches[1].payload.rooms.length, 30);
   assert.notEqual(batches[0].payload.rooms[0].client_request_id, batches[1].payload.rooms[0].client_request_id);
   assert.deepEqual(batches[0].payload.rooms.slice(1), batches[1].payload.rooms.slice(1));
   assert.equal(savedRooms.length, 30);
   await until("document.activeElement.id === 'bulk-saved'", "success heading focused");
+  assert.equal(await evaluate("document.querySelector('.bulk-receipt-rooms').open"), false);
+  await evaluate("document.querySelector('.bulk-receipt-rooms summary').focus()");
+  await key("Enter", 13);
+  await until("document.querySelector('.bulk-receipt-rooms').open", "keyboard opens registered rooms");
+  assert.equal(await evaluate("document.querySelectorAll('.bulk-registered-rooms li').length"), 30);
   assert.equal(await evaluate(selector(".bulk-registered-rooms a") + ".getAttribute('href')"), "/landlord/properties/rooms/99/edit");
   const priorDetails = calls.length;
   await click(bulk + " a", "View property rooms");
+  await openAdvanced();
   await has("Room 01");
-  await until("Array.from(document.querySelectorAll('.inventory-metric dd')).some(node => node.textContent === '42')", "updated property room count");
-  assert.ok(calls.slice(priorDetails).some((call) => call.pathname.endsWith("/properties/11/summary")));
+  await until("Array.from(document.querySelectorAll('.inventory-metrics dd')).some(node => node.textContent === '42')", "updated property room count");
+  assert.ok(calls.slice(priorDetails).some((call) => call.pathname.endsWith("/rentable-spaces") && call.query.management_status === "true"));
   assert.ok(calls.slice(priorDetails).some((call) => call.pathname.endsWith("/rentable-spaces") && call.query.property_id === "11"));
   await click(".inventory-back", "");
-  await until("Array.from(document.querySelectorAll('.inventory-metric dd')).some(node => node.textContent === '61')", "updated portfolio room count");
+  await until("Array.from(document.querySelectorAll('.inventory-metrics dd')).some(node => node.textContent === '61')", "updated portfolio room count");
   assert.ok(calls.slice(priorDetails).some((call) => call.pathname.endsWith("/inventory/summary")));
+  await until("Boolean(document.querySelector('.inventory-portfolio-heading a[href=\"/landlord/properties/new\"]'))", "Add Property beside title");
+  const priorSearches = calls.filter(({ query }) => Object.hasOwn(query, "query")).length;
+  await edit(".inventory-property-search input", " Olive Grove ");
+  assert.equal(calls.filter(({ query }) => Object.hasOwn(query, "query")).length, priorSearches);
+  await click(".inventory-property-search button", "Search");
+  await has("Olive Grove");
+  const results = await evaluate("Array.from(document.querySelectorAll('.inventory-property-card h3'), heading => heading.textContent)");
+  assert.deepEqual(results, ["Olive Grove"]);
+  const searchCall = calls.find(({ query }) => query.query === "Olive Grove");
+  assert.equal(searchCall.query.archived, "false");
+  assert.equal(searchCall.query.cursor, undefined);
+  assert.equal(searchCall.query.limit, "6");
+  await click(".inventory-property-search button", "Clear search");
+  await has("Willow House");
+  await edit(".inventory-property-search input", "Nonexistent");
+  await click(".inventory-property-search button", "Search");
+  await has("No properties match your search");
   console.log("Generation and editing: configurable start, 30-row cap, duplicates, explicit replacement and registration confirmation, keyboard focus, row conflicts, double-submit guard, 201, property and portfolio refresh.");
   await navigate(route);
   await batchName("Garden Room");
@@ -692,11 +1299,12 @@ async function run() {
   assert.equal(savedRooms.length, 31);
   mode = "create";
   await click(bulk + " button", "Retry same batch");
-  await has("Previously registered");
+  await has("1 room already saved at Willow House");
+  await has("No duplicates were added.");
   assert.equal(batches.at(-1).raw, firstAttempt);
   assert.equal(savedRooms.length, 31);
   const roomLink = await evaluate(selector(".bulk-registered-rooms a") + ".getAttribute('href')");
-  await click(bulk + " button", "Register another batch");
+  await click(bulk + " button", "Add more rooms");
   await countRows(0);
   assert.equal(await evaluate(selector(form + " input[type=checkbox]") + ".checked"), false);
   await navigate(roomLink);
@@ -723,7 +1331,9 @@ async function run() {
   assert.equal(await evaluate("Array.from(document.querySelectorAll('.inventory-bulk button')).some(b => b.textContent === 'Retry same batch')"), false);
   await click(bulk + " a", "Check property rooms");
   await until("location.pathname === '/landlord/properties/11'", "mixed replay verification path");
-  await click(".inventory-management a", "Add Multiple Rooms");
+  await openAdvanced();
+  await click(".property-add-rooms summary", "Manual room registration");
+  await click(".inventory-management a", "Several similar rooms");
   await countRows(0);
   await edit(form + " label:nth-of-type(2) input", "30");
   await click(bulk + " button", "Generate rooms");
@@ -739,7 +1349,7 @@ async function run() {
   const writeCount = batches.length;
   await navigate("/landlord/properties/21");
   await has("Archived property");
-  assert.equal(await evaluate("Array.from(document.querySelectorAll('.inventory-management a')).some(a => /Add Room|Add Multiple Rooms/.test(a.textContent))"), false);
+  assert.equal(await evaluate("document.querySelector('.property-add-rooms') !== null"), false);
   await navigate("/landlord/properties/21/rooms/bulk");
   await has("Rooms can only be added to an active property");
   assert.equal(await evaluate("document.querySelector('.inventory-bulk form')"), null);

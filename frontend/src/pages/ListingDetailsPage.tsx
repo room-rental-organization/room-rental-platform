@@ -12,7 +12,7 @@ import {
   getListingTrustSummary,
   getSavedListingStatus,
   saveListing,
-  type InterestOpportunity,
+  type PublicInterestOpportunity,
   type RentalInterest,
   type RentalInterestStatus,
   type ListingTrustSummary,
@@ -199,7 +199,7 @@ export default function ListingDetailsPage({
     null,
   );
   const [interestOpportunity, setInterestOpportunity] =
-    useState<InterestOpportunity | null>(null);
+    useState<PublicInterestOpportunity | null>(null);
   const [isLoadingInterestOpportunity, setIsLoadingInterestOpportunity] =
     useState(true);
   const [interestOpportunityError, setInterestOpportunityError] = useState<
@@ -583,7 +583,7 @@ export default function ListingDetailsPage({
                 <dl className="detail-facts">
                   <div><dt>Monthly rent</dt><dd>{formatCurrency(listing.monthly_rent)}</dd></div>
                   <div><dt>Deposit</dt><dd>{formatCurrency(listing.deposit_amount)}</dd></div>
-                  <div><dt>Advertised availability</dt><dd>{accommodationDate(listing.date_available) ?? "Ask about availability"}</dd></div>
+                  <div><dt>{listing.availability_source === "vacancy" ? "Confirmed availability" : "Advertised availability"}</dt><dd>{accommodationDate(listing.effective_availability_date ?? listing.date_available) ?? "Ask about availability"}</dd></div>
                   <div><dt>Area</dt><dd>{listing.area_name || "Area not provided"}</dd></div>
                 </dl>
                 <div className="detail-actions">
@@ -800,16 +800,13 @@ export default function ListingDetailsPage({
               >
                 <h2>Future availability</h2>
                 <p>
-                  {interestOpportunity.address} · {interestOpportunity.area_name} ·{" "}
+                  {interestOpportunity.area_name} ·{" "}
                   {formatCurrency(interestOpportunity.monthly_rent)}/month
                 </p>
                 <p>
                   Expected from {formatDate(interestOpportunity.available_from)}
                   {interestOpportunity.available_until !== null
                     ? ` to ${formatDate(interestOpportunity.available_until)}`
-                    : ""}
-                  {interestOpportunity.available_units !== null
-                    ? ` · ${interestOpportunity.available_units} unit(s) expected`
                     : ""}
                 </p>
                 {interestOpportunity.expected_rental_duration_months !==
@@ -827,12 +824,6 @@ export default function ListingDetailsPage({
                     : interestOpportunity.availability_status === "full"
                       ? "Full"
                       : "Closed"}
-                  {" · "}Active registration capacity:{" "}
-                  {interestOpportunity.active_registration_count}/
-                  {interestOpportunity.max_active_registrations}
-                  {interestOpportunity.waitlist_count > 0
-                    ? ` · ${interestOpportunity.waitlist_count} on the waitlist`
-                    : ""}
                 </p>
                 {interestOpportunity.availability_status === "closed" && (
                   <p role="status">

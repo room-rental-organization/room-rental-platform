@@ -1,0 +1,87 @@
+.admin-workspace #workspace-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-workspace #workspace-content > :is(.page-shell, .admin-dashboard, .admin-marketplace-page, .admin-operations-page) {
+  min-height: 0;
+  max-width: 1320px;
+  width: auto;
+  padding: var(--workspace-gap);
+  margin: 0 auto;
+  background: transparent;
+  display: block;
+}
+.admin-workspace #workspace-content > .page-shell > section {
+  max-width: none;
+  margin: 0;
+}
+.admin-workspace h1 {
+  color: var(--workspace-heading);
+  font-size: clamp(24px, 3vw, 35px);
+  line-height: 1.15;
+  margin: 0;
+}
+.admin-priority-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.admin-context-inner > button { justify-self: start; }
+.admin-evidence-policy { margin-bottom: 12px; }
+.admin-evidence-policy p { margin-block: 0 10px; color: var(--workspace-muted); }
+.admin-workspace :is(.admin-accounts-header, .admin-topbar, .admin-marketplace-header) p:last-child {
+  margin-block: 5px 0;
+}
+.admin-workspace :is(.admin-accounts-header, .admin-topbar, .admin-marketplace-header) {
+  padding: 0 0 16px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  min-width: 0;
+}
+.admin-workspace .admin-dashboard-content { padding: 0; }
+.admin-workspace .admin-dashboard-main { min-width: 0; }
+.admin-workspace .admin-account-name { padding: 8px 10px; color: var(--workspace-muted); }
+.admin-workspace .workspace-rail { overflow-y: auto; }
+.admin-workspace .workspace-account > div { max-width: min(20rem, 85vw); }
+.admin-workspace-state { padding: var(--workspace-gap); }
+.admin-workspace :is(button, summary, input, select) { min-height: 44px; }
+.admin-workspace :is(input, select, textarea) { min-width: 0; max-width: 100%; }
+.admin-workspace :is(input[type="checkbox"], input[type="radio"]) { min-height: 0; }
+.admin-workspace .secondary-button {
+  color: var(--workspace-heading);
+  background: var(--workspace-surface);
+  border-color: var(--workspace-border);
+}
+.admin-workspace .danger-button { color: var(--workspace-danger); }
+.admin-workspace details.admin-context { border-top: 1px solid var(--workspace-border); }
+.admin-context summary {
+  color: var(--workspace-primary);
+  cursor: pointer;
+  padding-block: 10px;
+  font-weight: 700;
+}
+.admin-workspace .admin-context-inner {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 8px;
+}
+.admin-action-dialog {
+  width: min(29rem, calc(100% - 24px));
+  max-height: min(32rem, 90dvh);
+  border: 1px solid var(--workspace-border);
+  border-radius: var(--workspace-radius);
+  padding: 20px;
+  color: var(--workspace-text);
+  box-shadow: 0 20px 90px #17332b45;
+}
+.admin-action-dialog h2 { margin: 0; }
+.admin-action-dialog::backdrop { background: #10271db3; }
+.admin-dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.admin-workspace .review-dialog { max-width: calc(100% - 24px); }
+.admin-workspace .admin-marketplace-page table { min-width: 480px; }
+@media (max-width: 900px) {
+  .admin-workspace .workspace-rail nav { grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); }
+}
+@media (max-width: 600px) {
+  .admin-workspace .admin-accounts-header { flex-direction: column; gap: 8px; }
+  .admin-workspace .admin-listings-toolbar { flex-wrap: wrap; gap: 8px; }
+  .admin-workspace .admin-listing-tabs { flex-wrap: wrap; }
+  .admin-workspace .admin-dashboard .review-dialog-content .moderation-listing { padding-inline: 0; }
+}

@@ -8,6 +8,19 @@ from cloudinary.exceptions import Error as CloudinaryError
 from app.core.config import get_settings
 
 
+def photo_content_matches_type(content_type: str | None, content: bytes) -> bool:
+    if content_type == "image/jpeg":
+        return content.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return content.startswith(b"\x89PNG\r\n\x1a\n")
+    return (
+        content_type == "image/webp"
+        and len(content) >= 12
+        and content[:4] == b"RIFF"
+        and content[8:12] == b"WEBP"
+    )
+
+
 class PhotoStorageError(Exception):
     pass
 

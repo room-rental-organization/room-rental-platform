@@ -59,6 +59,7 @@ const summary: InventorySummary = {
   spaces_with_paused_vacancies: 1,
   spaces_with_current_occupancies: 4,
   spaces_without_active_vacancy: 6,
+  spaces_without_recorded_rental_status: 3,
   spaces_requiring_reconciliation: 2,
 };
 
@@ -66,9 +67,9 @@ function data(value: unknown) {
   mockQuery.mockReturnValueOnce({ result: { status: "success", data: value }, retry });
 }
 
-function load(view: InventoryView = { kind: "portfolio" }) {
+function load(view: InventoryView = { kind: "portfolio" }, advancedRooms = view.kind === "property") {
   return renderToStaticMarkup(
-    <LandlordInventoryPage accessToken="fixture" view={view} onNavigate={vi.fn()} onSignOut={vi.fn()} onCreateVacancy={vi.fn()} />,
+    <LandlordInventoryPage accessToken="fixture" view={view} advancedRooms={advancedRooms} onNavigate={vi.fn()} onSignOut={vi.fn()} onCreateVacancy={vi.fn()} />,
   );
 }
 
@@ -191,24 +192,28 @@ describe("My Properties workspace", () => {
 
     const html = load();
     expect(html).toContain("My Properties");
-    expect(html).toContain("<dt>Active managed rooms</dt><dd>11</dd>");
-    expect(html).toContain("<dt>Active rooms</dt><dd>11</dd>");
+    expect(html).toContain('class="inventory-metrics" data-layout="portfolio"');
+    expect(html).toContain("<dt>Registered rooms</dt><dd>11</dd>");
+    expect(html).toContain("<dt>Status not recorded</dt><dd>3</dd>");
+    expect(html).toContain('aria-label="Property name or suburb"');
+    expect(html).not.toContain(">Active property<");
     expect(mockQuery).toHaveBeenCalledTimes(3); // Areas, portfolio summary and one property page.
     expect(html).toContain("<dt>Open vacancies</dt><dd>3</dd>");
-    expect(html).toContain("<dt>Occupied rooms</dt><dd>4</dd>");
+    expect(html).toContain("<dt>Confirmed occupied</dt><dd>4</dd>");
     expect(html).toContain("2 rooms are awaiting property confirmation");
     expect(html).toContain('href="/landlord/properties/review"');
     expect(html).toContain('href="/landlord/properties/12"');
     expect(html).toContain("7 Fixture Road · Parkview");
     expect(html).toContain('aria-label="Property pages"');
     expect(html).toContain('aria-pressed="false">Archived');
-    expect(html).not.toContain(">Archive property<");
+    expect(html).toContain('aria-label="Archive property: Parkview House">Archive property<');
     expect(html).not.toContain(">Restore property<");
   });
 
   it("shows room inventory, vacancy and occupancy separately and links to rental management", () => {
     data([]);
     data({ data: { ...property, archived_at: property.updated_at }, etag: '"1"' });
+    data(null);
     data(summary);
     data({
       items: [room, {
@@ -221,15 +226,15 @@ describe("My Properties workspace", () => {
     expect(html).toContain("Parkview House");
     expect(html).toContain("Archived property");
     expect(html).toContain("Archived room");
-    expect(html).toContain("Confirmed property");
+    expect(html).not.toContain("Confirmed property");
     expect(html).toContain("View listing");
     expect(html).not.toContain(">Create vacancy<");
     expect(html).toContain('href="/landlord/rooms#landlord-listing-84"');
     expect(html).toContain("<dd>Upcoming vacancy</dd>");
     expect(html).toContain('<time dateTime="2026-12-14">');
-    expect(html).toContain("<dd>Occupied</dd>");
+    expect(html).toContain("<dd>Confirmed occupied</dd>");
     expect(html).toContain("<dd>No active vacancy</dd>");
-    expect(html).toContain("<dd>No current occupancy recorded</dd>");
+    expect(html).toContain("<dt>Occupancy</dt><dd>Not recorded</dd>");
     expect(html).toContain('href="/landlord/rooms"');
     expect(html).toContain('href="/landlord/vacancies"');
     expect(html).toContain('aria-label="Room pages"');
@@ -255,28 +260,32 @@ describe("My Properties workspace", () => {
     expect(html).toContain("Not advertised");
     expect(html).toContain("Vacancy status unavailable");
     expect(html).toContain("Occupancy unknown");
-    expect(html).toContain("Needs review");
+    expect(html).not.toContain("Needs review");
     expect(html).not.toContain("Confirm membership");
   });
 
-  it("shows one prominent Create vacancy action for an eligible selected room", () => {
+  it("shows one prominent Create vacancy action for an eligible selected room in Advanced management", () => {
     data([]);
     data({ data: property, etag: '"1"' });
-    data(summary);
+    data(null);
+    data({ rooms: [room], complete: true });
+    data([]);
     data({
       items: [{ ...room, rental_state: { ...roomRentalState, active_vacancy: null } }],
       next_cursor: null,
     });
     const html = load({ kind: "property", propertyId: 12 });
     expect(html.match(/>Create vacancy</g)).toHaveLength(1);
-    expect(html).toContain("<dd>Occupied</dd>");
+    expect(html).toContain("<dd>Confirmed occupied</dd>");
     expect(html).not.toContain(">Mark as filled<");
   });
 
   it("shows explicit future and unknown occupancy alongside paused and open vacancies", () => {
     data([]);
     data({ data: property, etag: '"1"' });
-    data(summary);
+    data(null);
+    data({ rooms: [room], complete: true });
+    data([]);
     data({
       items: [
         {
@@ -302,21 +311,23 @@ describe("My Properties workspace", () => {
     expect(html).toContain('data-tone="amber">Needs review');
   });
 
-  it("loads one bounded room page and makes no inventory vacancy request", async () => {
+  it("loads one bounded advanced room page and makes no inventory vacancy request", async () => {
     data([]);
     data({ data: property, etag: '"1"' });
-    data(summary);
+    data(null);
+    data({ rooms: [room], complete: true });
+    data([]);
     data({ items: [room], next_cursor: null });
     load({ kind: "property", propertyId: 12 });
-    expect(mockQuery).toHaveBeenCalledTimes(4); // Areas, property, summary and rooms.
+    expect(mockQuery).toHaveBeenCalledTimes(6); // Areas, property, cover, group rooms, amenity catalogue, advanced rooms.
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [room], next_cursor: null }), {
       headers: { "Content-Type": "application/json" },
     }));
     vi.stubGlobal("fetch", fetch);
     const { signal } = new AbortController();
-    await expect(mockQuery.mock.calls[3][0](signal)).resolves.toMatchObject({ items: [room] });
+    await expect(mockQuery.mock.calls[5][0](signal)).resolves.toMatchObject({ items: [room] });
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch.mock.calls[0][0]).toBe("/api/v1/users/me/rentable-spaces?limit=12&property_id=12");
+    expect(fetch.mock.calls[0][0]).toBe("/api/v1/users/me/rentable-spaces?limit=12&archived=false&property_id=12");
     expect(fetch.mock.calls[0][1].signal).toBe(signal);
     expect(fetch.mock.calls[0][1].cache).toBe("no-store");
   });
@@ -324,17 +335,34 @@ describe("My Properties workspace", () => {
   it("shows room page loading and errors without rendering the previous room", () => {
     data([]);
     data({ data: property, etag: '"1"' });
-    data(summary);
+    data(null);
+    data({ rooms: [], complete: true });
+    data([]);
     expect(load({ kind: "property", propertyId: 12 })).toContain("Loading rooms");
     data([]);
     data({ data: property, etag: '"1"' });
-    data(summary);
+    data(null);
+    data({ rooms: [], complete: true });
+    data([]);
     mockQuery.mockReturnValueOnce({ result: { status: "error", error: new ApiError("Private server detail", 503) }, retry });
     const html = load({ kind: "property", propertyId: 12 });
     expect(html).toContain("Inventory is temporarily unavailable");
     expect(html).toContain("Try again");
     expect(html).not.toContain("Garden room");
     expect(html).not.toContain("Private server detail");
+  });
+
+  it("renders only the grouped workspace by default", () => {
+    data([]);
+    data({ data: property, etag: '"1"' });
+    data(null);
+    data({ rooms: [room], complete: true });
+    data([]);
+    const html = load({ kind: "property", propertyId: 12 }, false);
+    expect(html).toContain("Accommodation groups");
+    expect(html).toContain("Advanced management");
+    expect(html).not.toContain("inventory-room-card");
+    expect(mockQuery).toHaveBeenCalledTimes(5);
   });
 
   it("renders working loading and empty states", () => {

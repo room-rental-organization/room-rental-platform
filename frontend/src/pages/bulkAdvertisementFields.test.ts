@@ -1,12 +1,13 @@
 ﻿import { describe, expect, it } from "vitest";
 
-import { ApiError, type BulkAdvertisementResponse, type InventoryRoom } from "../api";
+import { ApiError, type BulkAdvertisementResponse, type InventoryProperty, type InventoryRoom } from "../api";
 import {
   addAdvertisementTarget, applyCommonRoomDetails, canSelectAdvertisementRoom, describeAdvertisementFailure,
   emptyAdvertisementDefaults, isConfirmedAdvertisementResponse, MAX_BULK_ADVERTISEMENTS, prepareAdvertisementRequest,
   resetAdvertisementOverride, validateAdvertisementFields, validateAdvertisementTarget,
   type AdvertisementTarget, type SharedAdvertisementFields,
 } from "./bulkAdvertisementFields";
+import { findPropertyLocality, propertyAdvertisementLocation } from "./propertyLocality";
 
 const room = (id: number, changes: Partial<InventoryRoom> = {}): InventoryRoom => ({
   rentable_space_id: id, name: "Room " + id, space_key: "room-" + id, row_version: id + 1, property_id: 5,
@@ -52,6 +53,25 @@ describe("bulk advertisement preparation", () => {
     expect(validateAdvertisementTarget(target(1), fields, areaIds)).toEqual([]);
     expect(validateAdvertisementTarget(applyCommonRoomDetails(target(1), { date_available: "2027-02-31" }), fields, areaIds))
       .toMatchObject([{ field: "date_available" }]);
+  });
+
+  it("uses the approved locality and excludes the property street and exact owner coordinates from the draft", () => {
+    const property: InventoryProperty = {
+      property_id: 5, row_version: 1, name: "Fixture property", area_id: 7,
+      private_address: "Private Fixture Lane", archived_at: null,
+      created_at: "2026-12-07T03:00:00Z", updated_at: "2026-12-07T03:00:00Z",
+      location: { source: "owner_coordinates", latitude: -29.81234, longitude: 30.92765, suburb: "Westville" },
+    };
+    const areas = [{ area_id: 7, name: "Westville" }];
+    const location = propertyAdvertisementLocation(property, findPropertyLocality(areas, property));
+    expect(location).toEqual({ area_id: 7, address: "Westville", map: { latitude: -29.81, longitude: 30.93 } });
+    expect(propertyAdvertisementLocation(property, undefined)).toBeNull();
+    expect(findPropertyLocality(areas, { ...property, area_id: null })).toBeUndefined();
+    const draft = { ...target(1), details: { ...target(1).details, address: location!.address }, map: location!.map, overrides: fields };
+    const request = prepareAdvertisementRequest(emptyAdvertisementDefaults, [draft], uuid);
+    expect(request.defaults).toEqual({ amenities: [] });
+    expect(JSON.stringify(request)).not.toContain(property.private_address);
+    expect(request.targets[0].details).toMatchObject({ address: "Westville", latitude: -29.81, longitude: 30.93, monthly_rent: "3000.00" });
   });
 
   it("validates money precision, zero deposit and positive rent", () => {

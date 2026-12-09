@@ -41,7 +41,7 @@ def _vacancy_in(status: str):
 def inventory_state(
     landlord_id: int, today: date, *, property_id: int | None = None,
     space_id: int | None = None, room_ids=None, include_room_data: bool = False,
-    property_ids: list[int] | None = None,
+    property_ids: list[int] | None = None, include_registration_metadata: bool = True,
 ):
     occupancy = select(Occupancy.occupancy_id).where(
         Occupancy.listing_id == Listing.listing_id,
@@ -125,6 +125,8 @@ def inventory_state(
             Vacancy.availability_date, Vacancy.expires_at,
             *(condition.label(code) for code, condition in reasons.items()),
         )
+        if include_registration_metadata:
+            query = query.add_columns(RentableSpace.advertisement_defaults)
     if room_ids is not None:
         query = query.where(RentableSpace.rentable_space_id.in_(room_ids))
     if property_ids is not None:
@@ -150,9 +152,13 @@ def _archived_workflow_drift(columns):
     )))
 
 
-def room_rental_state(landlord_id: int, today: date, *, space_id: int | None = None, room_ids=None):
+def room_rental_state(
+    landlord_id: int, today: date, *, space_id: int | None = None, room_ids=None,
+    include_registration_metadata: bool = True,
+):
     facts = inventory_state(
         landlord_id, today, space_id=space_id, room_ids=room_ids, include_room_data=True,
+        include_registration_metadata=include_registration_metadata,
     ).subquery()
     return select(
         *facts.c, _archived_workflow_drift(facts.c).label("archived_room_with_activity"),
@@ -164,6 +170,13 @@ def _card_counts(columns, count_spaces):
         count_spaces.filter(columns.archived_at.is_(None)).label("active_managed_spaces"),
         count_spaces.filter(columns.open_vacancy).label("spaces_with_open_vacancies"),
         count_spaces.filter(columns.ongoing_occupancy).label("spaces_with_current_occupancies"),
+        count_spaces.filter(
+            columns.archived_at.is_(None),
+            ~or_(
+                columns.ongoing_occupancy, columns.future_occupancy,
+                columns.open_vacancy, columns.upcoming_vacancy, columns.paused_vacancy,
+            ),
+        ).label("spaces_without_recorded_rental_status"),
     )
 
 

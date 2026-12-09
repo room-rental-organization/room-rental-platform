@@ -42,11 +42,6 @@ p { line-height: 1.6; }
 .marketplace-header nav { position: absolute; right: 0; top: 25px; }
 .marketplace-header nav a { font-size: 13px; border-radius: 9px !important; }
 .marketplace-header::after { content: "⌂"; display: grid; place-items: center; width: 205px; height: 180px; background: #e4ecdf; color: #517452; font-family: Georgia, serif; font-size: 145px; border-radius: 100px 100px 20px 20px; margin-right: 45px; transform: rotate(-5deg); }
-.marketplace-intro { display: flex; align-items: center; gap: 22px; padding-bottom: 22px; font-size: 12px; }
-.marketplace-intro > span { color: var(--muted); letter-spacing: .1em; font-size: 10px; }
-.marketplace-intro > a { color: var(--green); text-decoration: none; font-weight: 700; }
-.marketplace-intro p { margin: 0 0 0 auto; color: var(--muted); }
-.marketplace-intro p a { color: var(--green); font-weight: 700; }
 .discovery-search { border: 1px solid var(--line); background: white; box-shadow: 0 8px 30px #183b3207; border-radius: var(--radius); margin: 0 0 42px; overflow: hidden; }
 .search-primary { display: grid; grid-template-columns: 2fr 1fr 1fr auto; align-items: center; padding: 20px; gap: 20px; }
 .search-primary label, .field-label, .search-advanced-grid > label { display: grid; gap: 8px; font-size: 12px; font-weight: 650; color: var(--ink); margin: 0; }
@@ -80,7 +75,6 @@ p { line-height: 1.6; }
 .room-card:hover { transform: translateY(-4px); box-shadow: 0 12px 30px #183b3210; }
 .room-card-image { display: block; position: relative; height: 220px; background: var(--soft); text-decoration: none; }
 .room-card-image img { width: 100%; height: 100%; object-fit: cover; }
-.room-type-badge { position: absolute; top: 16px; left: 16px; background: #fffffff2; border-radius: 30px; padding: 7px 12px; color: var(--ink); font-size: 11px; text-transform: capitalize; font-weight: 650; }
 .room-photo-placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: radial-gradient(ellipse at 70% 25%, #e2cba1, transparent 60%), linear-gradient(145deg, #e4ecdf, #f5eee3); color: #536c50; }
 .room-photo-placeholder > span { font-size: 70px; line-height: 1; }
 .room-photo-placeholder small { font-size: 12px; }
@@ -88,17 +82,9 @@ p { line-height: 1.6; }
 .room-card-location { color: var(--green); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em; margin: 0 0 7px; }
 .room-card h2 { font-size: 19px; margin: 0; line-height: 1.35; }
 .room-card h2 a { color: inherit; text-decoration: none; }
-.room-card-description { color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 42px; }
 .room-amenities { display: flex; gap: 6px; flex-wrap: wrap; min-height: 27px; }
 .room-amenities span { font-size: 10px; background: #f3f5f0; padding: 5px 8px; border-radius: 5px; color: #53695b; }
 .room-card-availability { color: var(--muted); font-size: 11px; margin: 14px 0; }
-.room-card-bottom { border-top: 1px solid var(--line); padding-top: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.room-card-bottom p { margin: 0; }
-.room-card-bottom strong { font-size: 22px; letter-spacing: -.04em; }
-.room-card-bottom p > span { font-size: 11px; color: var(--muted); }
-.room-card-bottom > a { color: var(--green); text-decoration: none; font-size: 12px; font-weight: 700; white-space: nowrap; }
-.marketplace-footer { margin-top: 65px; padding: 30px 0 35px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 30px; font-size: 12px; color: var(--muted); }
-.marketplace-footer > a { margin-left: auto; color: var(--green); font-weight: 650; }
 .auth-shell { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(420px, 1fr); padding: 24px; gap: 6vw; align-items: center; max-width: 1600px; margin: auto; }
 .auth-story { align-self: stretch; background: #e8eee3; padding: 38px 48px; border-radius: 24px; display: flex; flex-direction: column; justify-content: space-between; min-height: 720px; overflow: hidden; }
 .auth-story > div { margin: 48px 0 0; }
@@ -120,9 +106,6 @@ p { line-height: 1.6; }
 .password-tools label { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 .password-tools input { min-height: auto; width: 15px; }
 .password-tools small { font-size: 11px; }
-.workspace-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin: 28px 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
-.workspace-tabs button { background: transparent; border: 0; border-bottom: 3px solid transparent; color: var(--muted); padding: 12px 20px; font-weight: 650; white-space: nowrap; font-size: 13px; min-height: 48px; }
-.workspace-tabs button[aria-current=page] { color: var(--green); border-bottom-color: var(--green); }
 .tenant-page, .landlord-page { background: var(--paper); max-width: 1440px; }
 .tenant-topbar { padding-bottom: 24px; border-bottom: 1px solid var(--line); }
 .tenant-hero { margin-top: 28px; min-height: 205px; padding: 32px 40px; background: var(--green-dark); }
@@ -237,8 +220,6 @@ p { line-height: 1.6; }
   .marketplace-header h1 { font-size: 45px !important; }
   .marketplace-header nav { gap: 6px !important; }
   .marketplace-header nav a { padding: 9px 12px !important; }
-  .marketplace-intro > span { display: none; }
-  .marketplace-intro { gap: 12px; }
   .search-primary { grid-template-columns: 1fr 1fr; gap: 14px; }
   .search-location { grid-column: 1 / -1; }
   .filter-toggle { margin: 0; grid-column: 1 / -1; }
@@ -254,8 +235,6 @@ p { line-height: 1.6; }
   .landlord-sidebar-nav button, .landlord-sidebar-nav a { width: auto; flex-shrink: 0; padding: 12px; }
   .landlord-header { flex-wrap: wrap; }
   .landlord-header-tools { width: 100%; }
-  .marketplace-footer { flex-wrap: wrap; gap: 12px; }
-  .marketplace-footer > a { margin-left: 0; width: 100%; }
 }
 @media (max-width: 520px) {
   .landlord-form-grid { grid-template-columns: minmax(0, 1fr); }
@@ -267,8 +246,6 @@ p { line-height: 1.6; }
   .marketplace-header nav a { font-size: 11px; padding: 8px 9px !important; }
   .marketplace-header h1 { font-size: 40px !important; }
   .marketplace-header > div > p:last-child { font-size: 14px; }
-  .marketplace-intro { flex-wrap: wrap; }
-  .marketplace-intro p { margin-left: 0; }
   .room-grid { grid-template-columns: minmax(0, 1fr) !important; }
   .results-toolbar h2 { font-size: 22px; }
   .results-toolbar { align-items: start; }
@@ -276,7 +253,6 @@ p { line-height: 1.6; }
   .search-primary, .search-advanced { padding: 16px; }
   .search-advanced-grid { grid-template-columns: 1fr; }
   .tenant-hero h1 { font-size: 27px; }
-  .workspace-tabs button { padding: 13px 12px; font-size: 12px; }
   .auth-card h1 { font-size: 31px; }
   .password-tools { align-items: start; }
   .admin-listing-row { grid-template-columns: 55px minmax(0, 1fr); }

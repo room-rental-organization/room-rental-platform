@@ -16,7 +16,7 @@ export default function ListingCard({ listing, onNavigate, isSaved, saving, onTo
   returnTo?: string;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
-  const date = accommodationDate(listing.date_available);
+  const date = accommodationDate(listing.effective_availability_date ?? listing.date_available);
   const amount = Number(listing.monthly_rent);
   const deposit = listing.deposit_amount == null ? null : Number(listing.deposit_amount);
   const href = "/listings/" + listing.listing_id + (returnTo && returnTo !== "/" ? "?browse=" + encodeURIComponent(returnTo) : "");
@@ -36,7 +36,7 @@ export default function ListingCard({ listing, onNavigate, isSaved, saving, onTo
         <p className="room-card-location">{listing.area_name || "Area not provided"} &middot; {roomTypeLabel(listing.room_type)}</p>
         <h3 id={"listing-" + listing.listing_id}><AppLink href={href} onNavigate={onNavigate}>{listing.title}</AppLink></h3>
         <p className="room-card-rent"><strong>{Number.isFinite(amount) ? currency.format(amount) : "Rent unavailable"}</strong>{Number.isFinite(amount) && " / month"}</p>
-        <p className="room-card-availability">{date ? "Advertised from " + date : "Ask about availability"}
+        <p className="room-card-availability">{date ? (listing.availability_source === "vacancy" ? "Available from " : "Advertised from ") + date : "Ask about availability"}
           {deposit !== null && Number.isFinite(deposit) && <> · {currency.format(deposit)} deposit</>}</p>
         {listing.amenities.length > 0 && <div className="room-amenities" aria-label="Amenities">
           {listing.amenities.slice(0, 3).map((amenity) => <span key={amenity}>{amenity}</span>)}

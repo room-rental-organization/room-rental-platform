@@ -1,8 +1,4 @@
-﻿import { useState } from "react";
-
-import GoogleAddressSearch from "../components/GoogleAddressSearch";
-import RoomMap from "../components/RoomMap";
-import type { Amenity, Area } from "../types/listing";
+﻿import type { Amenity } from "../types/listing";
 import { advertisementRoomTypes, isRoomType } from "./advertisementDuplication";
 import {
   applyCommonRoomDetails, resetAdvertisementOverride, sharedAdvertisementFields,
@@ -27,12 +23,13 @@ export function advertisementValue(fields: SharedAdvertisementFields, key: Share
   return fields.description || "Enter a description";
 }
 
-function AdvertisementSharedField({ name, fields, amenities, issues, id, onChange }: {
+function AdvertisementSharedField({ name, fields, amenities, issues, id, onChange, optional = false }: {
   name: SharedField;
   fields: SharedAdvertisementFields;
   amenities: Amenity[];
   issues: PreparationIssue[];
   id: string;
+  optional?: boolean;
   onChange: (patch: Partial<SharedAdvertisementFields>) => void;
 }) {
   const feedback = fieldFeedback(id + "-errors", name, issues);
@@ -58,10 +55,10 @@ function AdvertisementSharedField({ name, fields, amenities, issues, id, onChang
     <label htmlFor={id}>
       {label}
       {name === "description" ? (
-        <textarea id={id} rows={4} required value={fields.description} {...feedback.props}
+        <textarea id={id} rows={4} required={!optional} value={fields.description} {...feedback.props}
           onChange={(event) => onChange({ description: event.target.value })} />
       ) : name === "room_type" ? (
-        <select id={id} value={fields.room_type} required {...feedback.props} onChange={(event) => {
+        <select id={id} value={fields.room_type} required={!optional} {...feedback.props} onChange={(event) => {
           const value = event.target.value;
           onChange({ room_type: isRoomType(value) ? value : "" });
         }}>
@@ -69,7 +66,7 @@ function AdvertisementSharedField({ name, fields, amenities, issues, id, onChang
           {advertisementRoomTypes.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
         </select>
       ) : (
-        <input id={id} inputMode="decimal" required value={fields[name]} {...feedback.props}
+        <input id={id} inputMode="decimal" required={!optional} value={fields[name]} {...feedback.props}
           onChange={(event) => onChange({ [name]: event.target.value })} />
       )}
       {feedback.message}
@@ -77,53 +74,33 @@ function AdvertisementSharedField({ name, fields, amenities, issues, id, onChang
   );
 }
 
-export function AdvertisementDefaultsEditor({ fields, amenities, issues, onChange, idPrefix = "draft-default-" }: {
+export function AdvertisementDefaultsEditor({ fields, amenities, issues, onChange, idPrefix = "draft-default-", optional = false, hideAmenities = false, hideRoomType = false }: {
   fields: SharedAdvertisementFields;
   amenities: Amenity[];
   issues: PreparationIssue[];
   onChange: (patch: Partial<SharedAdvertisementFields>) => void;
   idPrefix?: string;
+  optional?: boolean;
+  hideAmenities?: boolean;
+  hideRoomType?: boolean;
 }) {
   return (
     <div className="draft-field-grid">
-      {sharedKeys.map((key) => (
-        <AdvertisementSharedField key={key} name={key} id={idPrefix + key} {...{ fields, amenities, issues, onChange }} />
+      {sharedKeys.filter((key) => (!hideAmenities || key !== "amenities") && (!hideRoomType || key !== "room_type")).map((key) => (
+        <AdvertisementSharedField key={key} name={key} id={idPrefix + key} {...{ fields, amenities, issues, onChange, optional }} />
       ))}
     </div>
   );
 }
 
-export function AdvertisementAreaSelect({ areas, value, onChange, id, issues = [] }: {
-  areas: Area[];
-  value: number | null;
-  onChange: (areaId: number | null) => void;
-  id: string;
-  issues?: PreparationIssue[];
-}) {
-  const feedback = fieldFeedback(id + "-errors", "area_id", issues);
-  return (
-    <label htmlFor={id}>Area or suburb
-      <select id={id} value={value ?? ""} {...feedback.props}
-        onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
-        <option value="">Choose an existing area</option>
-        {areas.map((area) => <option key={area.area_id} value={area.area_id}>{area.name}</option>)}
-      </select>
-      {feedback.message}
-    </label>
-  );
-}
-
-export function RoomAdvertisementEditor({ target, defaults, areas, amenities, issues, onChange }: {
+export function RoomAdvertisementEditor({ target, defaults, amenities, issues, onChange }: {
   target: AdvertisementTarget;
   defaults: SharedAdvertisementFields;
-  areas: Area[];
   amenities: Amenity[];
   issues: PreparationIssue[];
   onChange: (target: AdvertisementTarget) => void;
 }) {
-  const [showMap, setShowMap] = useState(false);
-  const [addressSearch, setAddressSearch] = useState("");
-  const { details, map, room } = target;
+  const { details, room } = target;
   const controlId = "draft-room-" + room.rentable_space_id + "-";
   const fields = { ...defaults, ...target.overrides };
 
@@ -136,15 +113,6 @@ export function RoomAdvertisementEditor({ target, defaults, areas, amenities, is
             onChange={(event) => onChange(applyCommonRoomDetails(target, { title: event.target.value }))} />
           {fieldFeedback(controlId + "title-errors", "title", issues).message}
         </label>
-        <AdvertisementAreaSelect id={controlId + "area_id"} value={details.area_id} areas={areas} issues={issues}
-          onChange={(area_id) => onChange(applyCommonRoomDetails(target, { area_id }))} />
-        <label htmlFor={controlId + "address"}>Public-facing advertised address
-          <input id={controlId + "address"} required maxLength={255} value={details.address}
-            {...fieldFeedback(controlId + "address-errors", "address", issues).props}
-            onChange={(event) => onChange(applyCommonRoomDetails(target, { address: event.target.value }))} />
-          <small>Renters can see this address after publication.</small>
-          {fieldFeedback(controlId + "address-errors", "address", issues).message}
-        </label>
         <label htmlFor={controlId + "date_available"}>Advertised availability date
           <input id={controlId + "date_available"} type="date" required value={details.date_available}
             {...fieldFeedback(controlId + "date_available-errors", "date_available", issues).props}
@@ -152,22 +120,6 @@ export function RoomAdvertisementEditor({ target, defaults, areas, amenities, is
           {fieldFeedback(controlId + "date_available-errors", "date_available", issues).message}
         </label>
       </div>
-      <button type="button" className="secondary-button" aria-expanded={showMap} onClick={() => setShowMap(!showMap)}>
-        {showMap ? "Hide map options" : map ? "Review map location" : "Add map location (optional)"}
-      </button>
-      {showMap && (
-        <div className="landlord-location-picker">
-          <p>Select a location for this room. Use its public-facing advertised address below only if you intend renters to see it.</p>
-          <GoogleAddressSearch value={addressSearch} onChange={setAddressSearch} onResultSelected={(result) => {
-            setAddressSearch(result.displayAddress ?? result.address);
-            onChange({ ...target, map: { placeId: result.placeId } });
-          }} />
-          <RoomMap point={map && "latitude" in map ? map : null} placeId={map && "placeId" in map ? map.placeId : null}
-            label={"Choose the map location for " + room.name} draggable={map !== null}
-            onPointChange={(point) => onChange({ ...target, map: point })} />
-          {map && <button type="button" className="secondary-button" onClick={() => onChange({ ...target, map: null })}>Remove map location</button>}
-        </div>
-      )}
       <div className="draft-override-heading">
         <h4>Shared fields in this advertisement</h4>
         {Object.keys(target.overrides).length > 0 && (
